@@ -166,10 +166,11 @@ def _compile(build: Build, target: Path) -> None:
 
 
 @contextlib.contextmanager
-def _exclusive(directory: Path) -> Iterator[None]:
+def _exclusive(directory: Path, waiting: Callable[[], None]) -> Iterator[None]:
     """Hold the lock file of a build directory, so that one process compiles it at a time
-    (each compile of the framework's headers takes gigabytes of memory). Without fcntl
-    (Windows) processes compile at once and the first complete build wins."""
+    (each compile of the framework's headers takes gigabytes of memory); waiting() runs
+    when another process holds it. Without fcntl (Windows) processes compile at once and
+    the first complete build wins."""
     try:
         import fcntl
     except ImportError:
@@ -177,7 +178,11 @@ def _exclusive(directory: Path) -> Iterator[None]:
         return
     directory.parent.mkdir(parents=True, exist_ok=True)
     with open(directory.with_name(directory.name + ".lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            waiting()
+            fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             yield
         finally:
@@ -208,7 +213,13 @@ def _build_once(build: Build, path: Path, record: Path) -> str | None:
     recorded = _recorded(record, build.env)
     if recorded is not None:
         return recorded
-    _log.warning("libsdca: building %s once in %s", build.what, path.parent)
+    # GCC on x86-64 takes minutes (one kernel set per instruction set): say so up front.
+    _log.warning(
+        "libsdca: building %s once in %s (this can take several minutes; later processes "
+        "load the result)",
+        build.what,
+        path.parent,
+    )
     try:
         _compile(build, path)
     except BuildFailure as error:
@@ -218,6 +229,10 @@ def _build_once(build: Build, path: Path, record: Path) -> str | None:
             pass
         return str(error).splitlines()[0]
     return None
+
+
+def _waiting(build: Build, path: Path) -> None:
+    _log.warning("libsdca: waiting for another process to build %s in %s", build.what, path.parent)
 
 
 @functools.cache
@@ -234,7 +249,7 @@ def load(build: Build, loader: Callable[[Path], object]) -> tuple[object | None,
         record = path.parent.with_name(path.parent.name + "." + FAILED)
         if not path.is_file():
             try:
-                with _exclusive(path.parent):
+                with _exclusive(path.parent, lambda: _waiting(build, path)):
                     reason = _build_once(build, path, record)
             except OSError as error:
                 return None, f"{build.what} did not build ({error})"

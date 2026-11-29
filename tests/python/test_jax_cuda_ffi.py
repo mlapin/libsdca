@@ -638,3 +638,211 @@ def test_hinge_winner_replays_signed_cotangents(classes: int) -> None:
     np.testing.assert_array_equal(values, [3, 3, 0, 0, 0])
     np.testing.assert_array_equal(first, expected)
     np.testing.assert_array_equal(second, -expected)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("dtype", ["bfloat16", "float32"])
+@pytest.mark.parametrize(("classes", "temperature"), [(3, 0.7), (7, 4.0), (11, 1.3)])
+def test_single_tile_distillation_dispatch(dtype: str, classes: int, temperature: float) -> None:
+    from dataclasses import replace
+
+    pytest.importorskip("triton")
+    from libsdca.triton import common, launch_jax
+
+    call = common.Call(
+        common.DISTILLATION,
+        262144,
+        classes,
+        dtype,
+        dtype,
+        temperature=temperature,
+        reduction=common.MEAN,
+        value_dtype="float32",
+    )
+
+    def selected(spec: common.Call) -> bool:
+        assert common.plan(spec) == launch_jax._plan(spec)
+        return bool(dict(common.plan(spec).launches[0].meta).get("BOUNDED"))
+
+    assert selected(call)
+    assert selected(replace(call, grad=False))
+    assert selected(replace(call, temperature=0.33))
+    assert selected(replace(call, saved=common.SAVE))
+    assert selected(replace(call, values=False, grad=True))
+    assert selected(replace(call, reduction_rows=call.n))
+    for other in (
+        replace(call, precision=2),
+        replace(call, saved=common.SAVED),
+        replace(call, c=17),
+        replace(call, c=12),
+        replace(call, dtype="float64", target="float64"),
+        replace(call, reduction=0),
+    ):
+        assert not selected(other)
+
+
+@pytest.mark.parametrize(
+    ("count", "classes", "temperature", "selected"),
+    [
+        (262144, 3, 0.7, True),
+        (262144, 7, 4.0, True),
+        (262144, 17, 0.7, False),
+        (262144, 7, 2.0**150, False),
+        (1, 1, 1.0, True),
+        (1, 11, 1.0, True),
+        (1, 12, 1.0, False),
+        (262144, 11, 1.0, True),
+        (262144, 12, 1.0, False),
+        (71, 7, 2.0**-127, False),
+        (71, 7, 2.0**-126, True),
+        (71, 7, 2.0**126, True),
+        (71, 7, 2.0**127, False),
+    ],
+)
+def test_short_float32_joint_distillation_boundaries(
+    monkeypatch: pytest.MonkeyPatch, count: int, classes: int, temperature: float, selected: bool
+) -> None:
+    from libsdca import _jax_ops
+    from libsdca._frontend import KINDS, PRECISIONS, Rows
+
+    monkeypatch.setattr(_jax_ops, "platform", lambda scores: "gpu")
+    monkeypatch.setattr(_jax_ops._jax_results, "available", True)
+    scores = jax.ShapeDtypeStruct((count, classes), jnp.float32)
+    teacher = jax.ShapeDtypeStruct((count, classes), jnp.bfloat16)
+    rows = Rows(KINDS["distillation"], temperature=temperature)
+    double = Rows(KINDS["distillation"], temperature=temperature, precision=PRECISIONS["float64"])
+
+    def check(x: jax.Array, y: jax.Array) -> jax.Array:
+        assert _jax_ops._joint_cuda(x, x, rows) is selected
+        assert not _jax_ops._joint_cuda(x, y, rows)
+        assert not _jax_ops._joint_cuda(x, x, double)
+        return x
+
+    jax.eval_shape(check, scores, teacher)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("dtype", ["bfloat16", "float32"])
+def test_short_distillation_forward_matches_joint_primal(dtype: str) -> None:
+    if not any(d.platform == "gpu" for d in jax.devices()):
+        pytest.skip("needs a CUDA device")
+    # The frozen ten-class mean fell between adjacent float32 results when
+    # standalone forward and the differentiated call used different row sums.
+    rng = np.random.default_rng(1729)
+    shape = (262144, 10)
+    scores = 3 * rng.standard_normal(shape, dtype=np.float32)
+    # Replay the release harness exactly: it draws the class targets and weights
+    # between the scores and the teacher, including for a loss that ignores them.
+    rng.integers(shape[1], size=shape[0])
+    rng.uniform(0.5, 1.5, shape[1])
+    teacher = scores + 0.5 * rng.standard_normal(shape, dtype=np.float32)
+    scores = jnp.asarray(scores, dtype)
+    teacher = jnp.asarray(teacher, dtype)
+
+    def loss(x: jax.Array, y: jax.Array) -> jax.Array:
+        return distillation_loss(x, y, reduction="mean", temperature=2.0)
+
+    value, gradient = jax.jit(jax.value_and_grad(loss))(scores, teacher)
+    gradient.block_until_ready()
+    np.testing.assert_array_equal(value, jax.jit(loss)(scores, teacher))
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("dtype", ["bfloat16", "float32"])
+def test_shared_narrow_distillation_primal_and_uniform_mean(dtype: str) -> None:
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available() or not any(d.platform == "gpu" for d in jax.devices()):
+        pytest.skip("needs both GPU frontends")
+    from libsdca.torch import distillation_loss as torch_distillation
+
+    rng = np.random.default_rng(63138)
+    shape = (2, 24579, 6)
+    raw = rng.standard_normal(shape, dtype=np.float32)
+    teacher = raw + rng.standard_normal(shape, dtype=np.float32)
+    z = jnp.asarray(raw, dtype)
+    t = jnp.asarray(teacher, dtype)
+
+    def loss(x: jax.Array, y: jax.Array) -> jax.Array:
+        return distillation_loss(x, y, reduction="mean", temperature=3.3)
+
+    mapped_value, mapped_grad = jax.jit(jax.vmap(jax.value_and_grad(loss)))(z, t)
+    for i in range(len(z)):
+        value, grad = jax.jit(jax.value_and_grad(loss))(z[i], t[i])
+        np.testing.assert_array_equal(value, jax.jit(loss)(z[i], t[i]))
+        np.testing.assert_array_equal(value, mapped_value[i])
+        np.testing.assert_array_equal(grad, mapped_grad[i])
+        student = torch.tensor(raw[i], dtype=getattr(torch, dtype), device="cuda")
+        target = torch.tensor(teacher[i], dtype=getattr(torch, dtype), device="cuda")
+        options = dict(temperature=3.3, reduction="mean", reuse_logits=False)
+        plain = torch_distillation(student, target, **options)
+        student.requires_grad_(True)
+        trained = torch_distillation(student, target, **options)
+        backward = torch.autograd.grad(trained, student)[0]
+        np.testing.assert_array_equal(float(value), float(plain))
+        np.testing.assert_array_equal(float(value), float(trained.detach()))
+        np.testing.assert_array_equal(np.asarray(grad, float), backward.float().cpu().numpy())
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    ("dtype", "student", "teacher", "column"),
+    [
+        # The two probabilities near 0.0163 differ by about eight parts in 10^10.
+        (
+            "bfloat16",
+            [-0.111328125, 0.984375, 2.953125, -2.703125, 1.0859375, 2.515625, -5.125, -1.40625],
+            [0.109375, 0.287109375, 3.03125, -2.546875, 1.4609375, 3.265625, -5.3125, -1.4375],
+            4,
+        ),
+        # A tail mass below 2^-64 invokes the general exponential.
+        (
+            "float32",
+            [
+                7.2181291580200195,
+                7.145692825317383,
+                -1.3585690259933472,
+                -1.5700132846832275,
+                -6.107321262359619,
+                0.525111198425293,
+                -2.423893928527832,
+                -15.172967910766602,
+            ],
+            [
+                7.37191104888916,
+                6.700636386871338,
+                -1.518583059310913,
+                -1.4401535987854004,
+                -6.359452247619629,
+                1.1602897644042969,
+                -2.0793700218200684,
+                -14.250174522399902,
+            ],
+            3,
+        ),
+    ],
+)
+def test_narrow_distillation_resolves_close_probabilities(
+    dtype: str, student: list[float], teacher: list[float], column: int
+) -> None:
+    """Check cancellation and far tails against decimal exponentials on represented inputs."""
+    from decimal import Decimal, localcontext
+
+    if not any(d.platform == "gpu" for d in jax.devices()):
+        pytest.skip("needs JAX CUDA")
+    with localcontext() as ctx:
+        ctx.prec = 80
+
+        def probability(values: list[float]) -> Decimal:
+            terms = [(2 * Decimal(v)).exp() for v in values]
+            return terms[column] / sum(terms)
+
+        expected = float(2 * (probability(student) - probability(teacher)))
+    # These components lie well inside their output rounding intervals.
+    z = jnp.asarray(student, dtype=dtype)[None, :]
+    y = jnp.asarray(teacher, dtype=dtype)[None, :]
+
+    def loss(x: jax.Array) -> jax.Array:
+        return distillation_loss(x, y, temperature=0.5, reduction="sum")
+
+    grad = jax.jit(jax.grad(loss))(z)
+    assert float(grad[0, column]) == float(jnp.asarray(expected, dtype))

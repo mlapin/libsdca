@@ -20,12 +20,16 @@ cargo add libsdca                # Rust crate (Rust>=1.74 and a C++11 compiler)
   build the sdist with a C++11 compiler and link a system CBLAS when one is found.
 - **First-use builds:** PyTorch and JAX compile their CPU kernels on first use (a C++17
   compiler and Python headers: `build-essential python3-dev` on Debian/Ubuntu,
-  `xcode-select --install` on macOS). Without them, CPU calls run the same kernels in the
+  `xcode-select --install` on macOS). With GCC on x86-64 this takes several minutes once
+  per framework version and compiler; a process that waits for another's build says so. Without them, CPU calls run the same kernels in the
   prebuilt native library and PyTorch CUDA calls launch them through Python (far more
   overhead per call), each with a one-time warning ([TORCH.md](docs/TORCH.md#build-tools)).
 - **Check the selected path:** `libsdca.torch.explain_backend(cross_entropy, logits, target)`
   returns `(backend, reason)` for the call `cross_entropy(logits, target)`;
-  `libsdca.jax.explain_backend` does the same for JAX.
+  `libsdca.jax.explain_backend` does the same for JAX. Pass the libsdca loss itself (or a
+  PyTorch loss module) and the call's options as keywords, e.g.
+  `explain_backend(topk_hinge_loss, logits, target, k=2)`; a wrapper such as a lambda,
+  `functools.partial` or a compiled function raises `TypeError`.
 
 ### Building from source
 
@@ -48,11 +52,13 @@ described in [API.md](docs/API.md#blas).
 | Large-vocabulary head + cross-entropy without `(N, V)` logits | `LinearCrossEntropyLoss`, `linear_cross_entropy` | [TORCH.md](docs/TORCH.md#linear-layer-and-cross-entropy-without-the-logits) |
 | Top-*k*, hinge and multilabel PyTorch losses | `TopKCrossEntropyLoss`, `TopKHingeLoss`, `MulticlassHingeLoss`, `MultilabelHingeLoss`, `MultilabelCrossEntropyLoss` | [TORCH.md](docs/TORCH.md) |
 | Logit distillation in PyTorch | `DistillationLoss`, `distillation_loss` | [TORCH.md](docs/TORCH.md#teacher-logits-and-distillation) |
+| Check the logits' gradient of a run's batch, or a third-party loss's invariants | `libsdca.torch.check_gradient`, `check_loss` | [TORCH.md](docs/TORCH.md#gradient-checks) |
 | Losses in JAX (`jit`, `grad`, `vmap`) | `libsdca.jax` | [JAX.md](docs/JAX.md) |
+| Accurate `log_softmax` / `softmax` drop-ins (confident rows, `nll_loss(log_softmax(x), y)`) | `libsdca.torch.log_softmax`, `softmax`, `LogSoftmax`, `Softmax`; `libsdca.jax.log_softmax`, `softmax` | [TORCH.md](docs/TORCH.md#log-softmax-and-softmax), [JAX.md](docs/JAX.md#log-softmax-and-softmax) |
 | Replace optax's softmax cross-entropies or multiclass hinge (per-example, optax signatures) | `libsdca.optax` | [JAX.md](docs/JAX.md#optax-losses) |
 | Linear or kernel SVM / softmax classifier (scikit-learn) | `libsdca.sklearn.SDCAClassifier` | [PYTHON.md](docs/PYTHON.md#classifier) |
 | Same, with duality-gap history and warm starts | `libsdca.fit(X, y, loss)` with loss objects such as `libsdca.TopKHinge(k=2)` | [PYTHON.md](docs/PYTHON.md#training) |
-| Losses and gradients on NumPy arrays | `libsdca.loss_and_grad` | [PYTHON.md](docs/PYTHON.md#losses-and-gradients) |
+| Losses and gradients on NumPy arrays | `libsdca.loss_and_grad(logits, target, loss)`, e.g. `loss=libsdca.TopKHinge(k=2)` | [PYTHON.md](docs/PYTHON.md#losses-and-gradients) |
 | Rust, C++, C | crate `libsdca`, headers `sdca/*.h`, library `libsdca_c` | [Rust](docs/RUST.md), [C++](docs/CPP.md), [C](docs/C.md) |
 
 ## Pitfalls
@@ -71,7 +77,12 @@ described in [API.md](docs/API.md#blas).
 - **Memory:** a CPU sum or mean computes its gradient in the forward pass (peak: logits plus
   gradient). Other PyTorch backward passes (CUDA, `reduction="none"`, scaled upstreams)
   write the gradient over the logits when nothing else references them, and warn once when
-  something does (`reuse_logits=False` turns it off; [TORCH.md](docs/TORCH.md#memory)).
+  something does; inside `torch.compile`, where Inductor finds that nothing else reads them
+  (`reuse_logits=False` turns both off; [TORCH.md](docs/TORCH.md#memory)).
+- **Zero-sum checks:** gradient rows sum to zero only up to rounding. Test against the "Row
+  sums" bound in [API.md](docs/API.md#known-limits): it has a term per entry for subnormal
+  outputs, since a confident row with many classes returns competitor entries that round to
+  `0`.
 - **Derivatives:** the kernels are first order; pass `backend="composed"` for higher
   derivatives or forward mode ([TORCH.md](docs/TORCH.md#compilation-and-transformations)).
 - **Solver objective:** $\frac12\Vert W \Vert_2^2 + C\sum_i \ell_i$ with no intercept;

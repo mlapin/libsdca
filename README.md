@@ -19,7 +19,10 @@ classifiers with the multiclass and multilabel training objectives.
   - Losses and gradients are checked against high-precision references
     ([technical report](https://mlapin.github.io/libsdca/report/)).
 - **Fast:** Fused CPU and CUDA kernels implement the losses. In our benchmarks they match
-  or outperform `torch.compile` and `jax.jit` in most comparisons
+  or outperform `torch.compile` and `jax.jit` in most comparisons. In a network that we
+  compiled with `torch.compile` and `jax.jit`, the cross-entropy kernels ran at the
+  memory-bandwidth limit, and a training step was nearly as fast as with PyTorch's compiled
+  loss and faster than with Optax's cross-entropy
   ([technical report](https://mlapin.github.io/libsdca/report/)).
 - **Many losses:** Cross-entropy, the multiclass hinge (Crammer–Singer SVM [1]), the top-*k*
   hinge and entropy losses [4, 5], the multilabel hinge [2] and cross-entropy, logit
@@ -49,21 +52,34 @@ source .venv/bin/activate
 pip install 'libsdca[torch]'
 ```
 
-Then use the losses in place of the PyTorch ones:
+Try a confident two-class prediction on CPU. Class 0 leads by 20. Its cross-entropy
+gradient is approximately −2.061 × 10⁻⁹, small enough that subtracting 1 from its
+rounded fp32 probability gives zero.
 
-<!-- smoke: torch -->
 ```python
 import torch
-from libsdca.torch import CrossEntropyLoss, TopKHingeLoss
+from libsdca.torch import CrossEntropyLoss
 
-device = "cuda" if torch.cuda.is_available() else "cpu"
-logits = torch.randn(32, 5, device=device, requires_grad=True)
-targets = torch.randint(5, (32,), device=device)
-
-ce = CrossEntropyLoss()(logits, targets)       # replaces torch.nn.CrossEntropyLoss()
-hinge = TopKHingeLoss(k=2)(logits, targets)    # top-2 SVM loss
-(ce + hinge).backward()
+target = torch.tensor([0])
+losses = {"PyTorch": torch.nn.CrossEntropyLoss(), "libsdca": CrossEntropyLoss()}
+for name, loss in losses.items():
+    logits = torch.tensor([[0., -20.]], dtype=torch.float32, requires_grad=True)
+    loss(logits, target).backward()
+    print(f"{name}: {logits.grad[0, 0].item():.4g}")
 ```
+
+Expected target gradients on CPU in fp32:
+
+```text
+PyTorch: 0
+libsdca: -2.061e-09
+```
+
+[Explore the margin in Google Colab](https://colab.research.google.com/github/mlapin/libsdca/blob/master/examples/python/torch_ce_target_gradient.ipynb) or
+[run the example as a script](examples/python/torch_ce_target_gradient.py).
+More [Colab notebooks](examples/python/README.md#colab-notebooks) cover MNIST,
+distillation, fp16 loss scaling, and modular-addition grokking.
+[Numerical accuracy](#numerical-accuracy) lists more inputs of this kind, in PyTorch and JAX.
 
 ### Other interfaces
 
@@ -114,7 +130,7 @@ CMake and BLAS options are in [DEPENDENCIES.md](DEPENDENCIES.md).
   (Accelerate); other platforms build from the sdist with a C++11 compiler and link
   a system CBLAS when one is found ([BLAS](docs/API.md#blas)). The build uses `CC` and `CXX` when
   set, else the compiler of the Python installation, else `c++`, `g++` or `clang++` on `PATH`.
-- **GPU:** CUDA needs Linux, an NVIDIA GPU and a compatible driver. The PyTorch examples
+- **GPU:** CUDA needs Linux, an NVIDIA GPU and a compatible driver. The PyTorch training examples
   use CUDA when available; `jax-cuda` installs the CUDA 13 runtime (Python 3.11+, driver
   580+) and Triton. The fused kernels launch through jax-triton 0.5 on Python 3.12+,
   or a C++17 XLA FFI handler built on first use. NumPy, scikit-learn, Rust, C and C++ run on CPU.
@@ -130,8 +146,26 @@ CMake and BLAS options are in [DEPENDENCIES.md](DEPENDENCIES.md).
 ## Quick start
 
 Each example uses cross-entropy and the top-2 hinge (top-2 SVM) loss with the default
-options; the PyTorch example is [above](#installation). The [API reference](docs/API.md) and
-the interface guides document every parameter and option.
+options. The [API reference](docs/API.md) and the interface guides document every parameter
+and option.
+
+### PyTorch
+
+Use the loss modules with autograd on CPU or CUDA:
+
+<!-- smoke: torch -->
+```python
+import torch
+from libsdca.torch import CrossEntropyLoss, TopKHingeLoss
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+logits = torch.randn(32, 5, device=device, requires_grad=True)
+targets = torch.randint(5, (32,), device=device)
+
+ce = CrossEntropyLoss()(logits, targets)       # replaces torch.nn.CrossEntropyLoss()
+hinge = TopKHingeLoss(k=2)(logits, targets)    # top-2 SVM loss
+(ce + hinge).backward()
+```
 
 ### JAX
 
@@ -281,6 +315,45 @@ int main(void) {
 ```
 
 More examples: [examples/](examples) and [rust/examples](rust/examples).
+
+## Numerical accuracy
+
+The standard cross-entropy, distillation and hinge formulas can return zero or rounding
+noise for values that the output dtype can represent. The script
+[`examples/python/accuracy_inputs.py`](examples/python/accuracy_inputs.py) prints four
+`float32` inputs of this kind with the exact value, the framework loss and libsdca:
+
+```bash
+pip install 'libsdca[torch,jax]' optax
+python examples/python/accuracy_inputs.py
+```
+
+| Input | Exact value | Framework losses measured |
+| --- | --- | --- |
+| Confident row (softmax collapse) | small target gradient | `F.cross_entropy`, Optax |
+| Confident row with many classes (tail underflow) | subnormal target gradient | `F.cross_entropy`, Optax |
+| Student logits equal to the teacher logits | zero gradient | soft-target `F.cross_entropy`, Optax |
+| Competitor near the unit margin | small hinge loss | `max(0, 1 + z_j - z_y)`, Optax |
+
+The [technical report](https://mlapin.github.io/libsdca/report/) measured these inputs
+with PyTorch 2.15, JAX 0.12.1 and Optax 0.2.9 on the CPU. Other versions and devices can
+return other values; the script prints those of the installed versions.
+
+To check your own run, `libsdca.torch.check_gradient` compares the gradient of your loss on
+a batch of your logits with an accurate reference and counts the entries it rounds to zero,
+by the margin of each row's label. `check_loss` checks the gradient invariants of any loss,
+including one you wrote by hand or compiled:
+
+```python
+from libsdca.torch import check_gradient, check_loss
+
+report = check_gradient(logits, labels, criterion)  # the logits and loss of your run
+print(report)                                       # lost entries by margin, errors in ulps
+check_loss(my_loss, strict=True)                    # AssertionError listing the failures
+```
+
+[examples/python/gradient_checks/](examples/python/gradient_checks/README.md) shows both
+in a training loop and explains how to read the reports.
 
 ## Documentation
 

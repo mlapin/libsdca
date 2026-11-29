@@ -308,6 +308,12 @@ def _launch(scores, target, weight, eps, upstream, stats, attrs: tuple, group: i
         call = dataclasses.replace(call, rowwise=common.SCALAR)
     if reduction:
         call = dataclasses.replace(call, reduction=reduction, reduction_rows=group)
+    if both and not upstream.size and n:
+        # An empty cotangent identifies the analytic unit reduction. A vmapped
+        # scalar mean divides by its own row count, not the flattened batch.
+        divisor = group or n
+        factor = 1.0 / divisor if reduction == common.MEAN else 1.0
+        call = dataclasses.replace(call, rowwise=common.UNIFORM, upstream=factor)
     y = target.reshape(n, c) if target.ndim == scores.ndim else target.reshape(n)
     env = {
         "Z": scores.reshape(n, c),

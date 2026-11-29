@@ -112,7 +112,7 @@ def test_losses_without_k_reject_it():
         (sdca_torch.multilabel_hinge_loss, mask),
     ):
         with pytest.raises(TypeError):
-            function(z, y, k=2)  # pyright: ignore[reportCallIssue]
+            function(z, y, k=2)
     for module in (
         sdca_torch.MulticlassHingeLoss,
         sdca_torch.ProximalCrossEntropyLoss,

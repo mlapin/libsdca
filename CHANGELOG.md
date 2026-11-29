@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.4.1 (2026-11-29)
+
+### Added
+
+- **Log-softmax and softmax drop-ins:** `libsdca.torch.log_softmax`, `softmax`,
+  `LogSoftmax` and `Softmax`, and `libsdca.jax.log_softmax` and `softmax`, take the
+  arguments of `torch.nn.functional` and `jax.nn` and keep the log-probability of a
+  dominant class and the gradients of confident rows, which the frameworks round to zero
+  ([TORCH.md](docs/TORCH.md#log-softmax-and-softmax),
+  [JAX.md](docs/JAX.md#log-softmax-and-softmax)).
+- **Gradient checks in PyTorch:** `libsdca.torch.check_gradient(logits, target, loss=None)`
+  compares the logits' gradient of a loss on a batch of a run with cross-entropy in
+  `float64` work, entry by entry (lost entries, wrong signs, errors in ulps by target
+  margin), and `check_loss(loss, kind=...)` checks a loss against the gradient invariants
+  of cross-entropy and distillation on canonical inputs
+  ([TORCH.md](docs/TORCH.md#gradient-checks)).
+
+### Performance
+
+- **Compiled backward over the logits:** inside `torch.compile` with Inductor (PyTorch 2.6
+  or later), the backward of a CUDA loss, and of 16-bit logits on the CPU, writes the
+  gradient over the saved logits where Inductor finds that nothing else reads them, as eager
+  backward passes do under `reuse_logits=True` (the default). A compiled training step whose
+  logits feed only the loss holds one logits-sized buffer less. Returned logits and logits
+  that another operation saves keep a separate gradient ([memory](docs/TORCH.md#memory)).
+- **CUDA calls under `torch.compile`:** a loss call with static shapes, plain tensors and
+  scalar options is traced as one call, so Dynamo guards only its arguments instead of the
+  Python front end. A small call spends about 25 µs less host time, which closes the gap to
+  the compiled built-in loss under CUDA graphs (`mode="reduce-overhead"`).
+- **Distillation on CUDA:** rows of fewer than 12 classes in `float32` and `bfloat16` use one
+  register tile in PyTorch and JAX, and in PyTorch a strided `bfloat16` student (a slice or
+  padded rows) is read in place instead of copied. Training on 16,384 x 8,193 strided
+  `bfloat16` logits takes 0.85 of the time of compiled PyTorch.
+
+### Fixes
+
+- **`torch.compile` with dynamic shapes:** every PyTorch loss traces under
+  `torch.compile(..., fullgraph=True)` with `dynamic=True` and after a recompilation for a new
+  shape (a smaller last batch, another sequence length), also with a top-*k* `k` taken from the
+  shape (`k=z.shape[1] - 1`). In 0.4.0 the kernel choice needed the
+  row and class counts as constants and raised Dynamo's `Unsupported` under `fullgraph=True`
+  (CPU always; CUDA with `dynamic=True`); without `fullgraph`, the call fell back to eager code.
+- **Loss modules under `torch.compile`:** compiling a module such as `CrossEntropyLoss()`
+  no longer prints Dynamo's warning about a `functools.lru_cache`-wrapped function in its
+  `forward`. The results were not affected.
+- **`torch.compile` on PyTorch 2.5:** compiling a loss raised Dynamo's
+  `InternalTorchDynamoError` there; it now traces, also under `fullgraph=True`. Dynamic
+  shapes under `torch.compile` need PyTorch 2.6 or later.
+- **First-use builds say how long they take:** compiling the CPU kernels takes several
+  minutes with GCC on x86-64; the log line now says so, and a process waiting for another
+  process's build reports that it waits instead of staying silent
+  ([build tools](docs/TORCH.md#build-tools)).
+- **`explain_backend`:** a wrapper of a loss (a lambda, `functools.partial`, a compiled
+  function) raises `TypeError` with an example of the expected call.
+- **CUDA kernels set Triton's FP fusion explicitly:** with Triton 3.9, the first CUDA call
+  warned that `TRITON_DEFAULT_FP_FUSION` was unset, and the results followed that variable,
+  whose default Triton 3.10 turns off. Every kernel now pins it, so the results and speed
+  match 0.4.0 whatever the variable says (`TRITON_FORCE_DISABLE_FP_FUSION` still applies).
+
 ## 0.4.0 (2026-11-27)
 
 Changes since 0.3.0. Every interface has a new API with one set of loss names, options and

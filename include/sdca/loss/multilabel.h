@@ -200,13 +200,19 @@ SDCA_FLAT inline double nonsmooth_row(const RowArgs<S, G>& row, const uint8_t* m
   return value;
 }
 
-// Short nonsmooth rows fit in registers. Keep the extremal masks until the gradient
-// is stored so ties and aliased output need neither scratch space nor a second read.
-template <typename W, typename Isa, typename S, typename G>
-inline double ten_class_row(const RowArgs<S, G>& row, const uint8_t* mask) {
-  static const int chains = (16 + core::Width<W, Isa>::value - 1) / core::Width<W, Isa>::value;
+// The lanes of the register tile that holds a short row.
+const int kShortRow = 16;
+
+// Nonsmooth rows of N <= kShortRow classes fit in registers. Keep the extremal masks until
+// the gradient is stored so ties and aliased output need neither scratch space nor a second
+// read. The width is a template argument: partial loads and stores of a count known only at
+// run time copy lane by lane, which costs more than the general path saves.
+template <typename W, typename Isa, int N, typename S, typename G>
+inline double short_row(const RowArgs<S, G>& row, const uint8_t* mask) {
+  static const int width = core::Width<W, Isa>::value;
+  static const int chains = (kShortRow + width - 1) / width;
   typedef core::Lanes<W, Isa, chains> A;
-  const int n = 10;
+  const int n = N;
   const W inf = std::numeric_limits<W>::infinity();
   const A v = core::load<A>(row.scores, n, -inf);
   const auto positives = core::mask_lanes<A>(mask, n);
@@ -236,6 +242,23 @@ inline double ten_class_row(const RowArgs<S, G>& row, const uint8_t* mask) {
   }
   return std::max(h, 0.0);
 }
+
+// short_row at the width of the row, for rows of 1 to N classes.
+template <typename W, typename Isa, int N>
+struct ShortRows {
+  template <typename S, typename G>
+  static double row(const RowArgs<S, G>& row, const uint8_t* mask) {
+    if (row.n == static_cast<std::size_t>(N)) return short_row<W, Isa, N>(row, mask);
+    return ShortRows<W, Isa, N - 1>::row(row, mask);
+  }
+};
+template <typename W, typename Isa>
+struct ShortRows<W, Isa, 0> {
+  template <typename S, typename G>
+  static double row(const RowArgs<S, G>&, const uint8_t*) {
+    return Row::invalid();
+  }
+};
 
 // masked: the score that stands in for the masked positives (e.low).
 template <typename S, typename G>
@@ -293,13 +316,13 @@ struct MultilabelHinge {
 
   template <typename W, typename Isa, typename S, typename G>
   double operator()(const RowArgs<S, G>& row, const MaskRow& m, Scratch& s) const {
-    // The ten-class kernel pays off on NEON and on AVX2 with float work.
+    // The register kernel pays off on NEON and on AVX2 with float work.
     const bool short_work =
         std::is_same<Isa, core::isa::neon>::value ||
         (std::is_same<Isa, core::isa::avx2>::value && std::is_same<W, float>::value);
-    if (short_work && gamma == 0 && row.n == 10 && std::is_same<S, W>::value &&
-        std::is_same<G, W>::value)
-      return multilabel::ten_class_row<W, Isa>(row, m.mask);
+    if (short_work && gamma == 0 && row.n <= static_cast<std::size_t>(multilabel::kShortRow) &&
+        std::is_same<S, W>::value && std::is_same<G, W>::value)
+      return multilabel::ShortRows<W, Isa, multilabel::kShortRow>::row(row, m.mask);
     multilabel::Extremes e;
     if (!multilabel::extremes<W, Isa>(row.scores, m.mask, row.n, e)) return Row::invalid();
     if (!(e.high > -topk::kInf)) {

@@ -649,7 +649,9 @@ Each entry gives the condition, its effect and, where one exists, the remedy.
   the eps of the work, $n$ the classes, and $T$ the target mass where the work rounds the targets
   (probability targets, label smoothing, `multilabel_cross_entropy`; $0$ for labels).
   - Observed $c$: about `1` on the CPU in `float32` work (distillation `1.8`) and `11` in
-    `float64`; on CUDA about `16` in `float32` and `128` in `float64`.
+    `float64`. On CUDA about `1` in `float32` and `3` in `float64` for the top-k, hinge and
+    multilabel losses; about `16` in `float32` and `256` in `float64` for cross-entropy rows
+    whose label leads; about `16` and `128` for distillation and the proximal losses.
   - Example: `float32` logits `[0, 1]` with their rounded softmax as targets give the gradient
     `[0, 5.98e-9]`.
 - **Cancellation:** `float64` gradient entries that are differences of nearly equal
@@ -698,6 +700,20 @@ Each entry gives the condition, its effect and, where one exists, the remedy.
   257 classes, and gradient entries beyond about `103.3`) are `0` before the class weight
   scales them. This matters only for weights above about $2^{30}$. Remedy: label targets or
   `precision="float64"`.
+- **Log-softmax and softmax drop-ins** (`libsdca.torch`, `libsdca.jax`): values and
+  derivatives are within $(16 + D)$ eps of the exact results, relative to the scale of each
+  entry, where $D$ is the spread of the row's finite scores, at most the magnitude of the
+  log of the work type's smallest positive value (about `103` in `float32`). Terms of the
+  row sum below that value are lost; XLA on the CPU also flushes subnormal terms (below
+  about `exp(-87.3)` in `float32`). Upstream gradients near the largest finite number can
+  overflow the derivatives' intermediate sums: eager PyTorch calls on the CPU recompute such
+  rows scaled and give every representable derivative; CUDA, `torch.compile` and `vmap`
+  calls (no host synchronization) give finite derivatives wherever PyTorch's are, with
+  PyTorch's accuracy at the maximum of rows whose upstream gradient there exceeds
+  $2^{82}$ in `float32` ($2^{920}$ in `float64`); JAX's are finite wherever `jax.nn`'s are,
+  except the log-softmax gradient of a row whose cotangents of the classes other than the
+  maximum sum beyond the largest finite number (infinite there). An infinite JAX tangent
+  makes its row NaN in forward mode (`jax.nn`'s row has no finite entry either).
 - **Solver:** tolerances below about `1e-12` in `float64` cannot be guaranteed (the fit ends
   with `max_epoch` or `no_progress`). Large regularizer centers $W_0$ limit the updates that
   can be represented. Where `long double` is 64-bit (macOS `arm64`, MSVC), the

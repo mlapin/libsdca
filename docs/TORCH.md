@@ -79,6 +79,13 @@ them in `SDCA_CACHE_DIR`. This needs a C++17 compiler (`CXX`, else `c++`;
 `build-essential` on Debian/Ubuntu, Xcode Command Line Tools on macOS) and Python headers
 (`python3-dev`; included in conda and uv-managed Pythons).
 
+The build runs once per PyTorch version and compiler. On x86-64 it compiles the kernels
+once per instruction set: with GCC that takes several minutes and up to about 4.5 GB of
+memory (4 to 7 minutes on AMD EPYC servers), with clang about half the time and a third of
+the memory; on macOS arm64 it takes under a minute. The log says when a build starts.
+Processes that need it at the same time (ranks, workers) compile it once: one builds, the
+others say that they wait and then load it.
+
 CUDA tensors use fused Triton kernels, launched by the same C++ extension; without it they
 launch through Python, with much more overhead per call. On Linux, `libsdca[torch]`
 installs a Zig C compiler that Triton can use when the host has none.
@@ -220,6 +227,101 @@ Loss values have dtype `promote(logits.dtype, float32)`; gradients keep `logits.
 
 See also the [known limits](API.md#known-limits).
 
+## Gradient checks
+
+```text
+check_gradient(logits, target, loss=None, *, weight=None, ignore_index=-100,
+               reduction=None, label_smoothing=0.0, tolerance=1.0, worst=5,
+               margins=(0, 4, 8, 16, 32, 64, 128)) -> GradientReport
+check_loss(loss, *, kind="cross_entropy", dtypes=(torch.float32, torch.bfloat16,
+           torch.float16), device="cpu", strict=False) -> LossReport
+```
+
+`check_gradient` compares the logits' gradient of a cross-entropy loss on a batch of your
+run with an accurate reference; `check_loss` runs a loss on canonical inputs and checks the
+invariants of its gradient. Both take CPU and CUDA tensors of every floating-point dtype,
+and their reports print as a summary.
+
+### Check your run
+
+```python
+from libsdca.torch import check_gradient
+
+logits = torch.tensor([[0.0, -20.0], [0.0, -2.0]])
+report = check_gradient(logits, torch.tensor([0, 0]))  # F.cross_entropy by default
+print(report.lost)      # 1: row 0's label entry is 0, its exact value -1.03e-9
+print(report.worst[0])  # row 0: target 0, margin 20, 8.146e+08 ulps at class 0 (0, ...
+```
+
+In a training loop, pass the logits of one batch and your loss
+(`check_gradient(logits, y, criterion)`). Your loss gets a private copy of the logits and
+target and is differentiated with respect to it, so the call writes nothing to the logits,
+their `.grad` or the model, even for a loss that writes to its inputs; it also works under
+`torch.no_grad()` and `torch.inference_mode()`.
+
+The reference is `cross_entropy(..., precision="float64")`: the gradient in `float64` work,
+rounded once to the logits' dtype (for `float64` logits, accurate to a few ulps).
+`weight`, `ignore_index`, `reduction` and `label_smoothing` describe your loss: they go to
+the reference and to the default loss, and a loss you pass applies them itself.
+`reduction=None` takes `"mean"` for a loss that returns a scalar and `"none"` otherwise.
+
+| `GradientReport` field | Meaning |
+| --- | --- |
+| `rows`, `entries` | Rows compared (labels other than `ignore_index`, a finite reference) and their entries; `ignored` and `invalid` count the others |
+| `lost` | Entries that are `0` where the reference is not |
+| `wrong_sign`, `not_finite` | Entries of the opposite sign; entries that are not finite where the reference is |
+| `max_ulps`, `beyond` | The largest error in ulps of the logits' dtype (the number of values between an entry and its reference, subnormals included); entries more than `tolerance` ulps off |
+| `bins` | The counts by the margin $z_y - \max_{j \ne y} z_j$ of each row's label (the most probable class for probability targets), split at `margins` |
+| `worst` | Up to `worst` rows: those with lost, wrong-sign or non-finite entries first, then by their largest error |
+
+Lost entries in the bins of large margins are the tails of confident rows that the
+standard $\log(1 + \tau)$ rounds to zero ([above](#replace-pytorch-cross-entropy)). A
+`"mean"` scales every entry, so a large batch moves small entries into the subnormal range,
+as in training. A gradient far from the reference's scale overall warns that `reduction`
+may not match the loss (pass `reduction="sum"` for a loss that sums).
+
+**Memory:** for a loss you pass, a copy of the logits (and of probability targets); the
+loss's own forward and backward; two gradients of the logits' size; and temporaries of
+about $2^{20}$ entries (or one example) at a time.
+
+### Check a loss
+
+```python
+from libsdca.torch import check_loss, distillation_loss
+
+print(check_loss(torch.nn.functional.cross_entropy))  # a table of invariants by dtype
+check_loss(my_loss, strict=True)                      # AssertionError listing the failures
+check_loss(distillation_loss, kind="distillation", device="cuda")
+```
+
+`loss` is any callable `loss(logits, target)`, a function or a module, returning a loss
+of any shape (the check differentiates its sum). A loss that raises for a dtype fails that
+dtype's invariants with the error. `kind` selects the invariants:
+
+- `"cross_entropy"`: `loss(logits, labels)` computes cross-entropy without class weights or
+  label smoothing;
+- `"labels"`: any loss of logits and labels that adding a constant to a row leaves
+  unchanged (hinges, top-*k* losses), on rows of 10 or more classes;
+- `"distillation"`: `loss(student, teacher)` takes two sets of logits.
+
+| Invariant | Kinds | Inputs | Holds when |
+| --- | --- | --- | --- |
+| `zero_sum` | all | Random, masked and confident rows of 2, 10 and 1000 classes | Each gradient row sums to zero within the bound of [row sums](API.md#known-limits) with $c = 16$ ($128$ in `float64`) and $2\eta$ per entry |
+| `confident_rows` | `cross_entropy` | Rows $[0, -m, \dots, -m]$ of 1000 classes, label 0, $m$ in steps of $1/8$ | The label's entry stays nonzero, of the right sign and within 4 ulps of the exact value until the exact value underflows |
+| `identical` | `distillation` | Random, masked and confident rows | Equal student and teacher logits give an exactly zero gradient |
+| `shift` | all | Integer rows plus $\pm 1$ and $\pm 2^{p-2}$ ($p$ the dtype's digits) | The loss and gradient change by at most 16 eps of the loss and of the row's largest entry |
+| `extremes` | all | Finite logits up to `finfo.max` that span at most `finfo.max`, whose exact loss is finite | The loss and gradient are finite |
+| `single_finite` | all | One finite logit (the label) and `-inf` elsewhere | The loss and gradient are finite, and `0` for `cross_entropy` and `distillation` |
+
+`LossReport.invariants` holds one `Invariant(name, dtype, passed, detail)` per check, and
+`passed` and `failures` summarize them. For `confident_rows`, `LossReport.confident_rows`
+gives per dtype the first margin where the label's entry is lost (`first_lost`), the margin
+where the exact value underflows (`underflow`), the first margin beyond 4 ulps and the
+largest error, as in the [technical report](https://mlapin.github.io/libsdca/report/).
+libsdca's `cross_entropy` and `distillation_loss` pass every invariant;
+`torch.nn.functional.cross_entropy` fails `confident_rows`, losing the label's entry long
+before its exact value underflows.
+
 ## Errors
 
 - **Arguments:** wrong types raise `TypeError` (a non-tensor, integer logits, a boolean
@@ -290,6 +392,16 @@ loss.backward()
 - **Copied inputs** (classes not on the last dimension, as `(N, C, H, W)`; a student
   promoted to its teacher's dtype): backward reuses the copy.
 
+**Compiled graphs.** Inside `torch.compile` with Inductor (PyTorch 2.6 or later), a backward
+that computes the gradient from the saved logits (CUDA, and 16-bit logits on the CPU)
+writes it over them where Inductor finds that nothing else can read them: logits computed
+in the compiled graph, saved for this loss alone and not returned, as in a compiled step
+`criterion(net(x), y)`. Logits that are returned, that another operation saves for its
+backward (a second loss, a penalty on the logits), and backward passes with
+`retain_graph=True` get a separate gradient, without a warning. So do other backends
+(`aot_eager`) and `reuse_logits=False`. A forward-only use, such as an accuracy count in the
+same step, does not prevent the reuse.
+
 `linear_cross_entropy` manages its own chunks
 ([above](#linear-layer-and-cross-entropy-without-the-logits)); `libsdca.jax` reuses
 buffers where XLA can ([JAX.md](JAX.md#memory)).
@@ -297,10 +409,17 @@ buffers where XLA can ([JAX.md](JAX.md#memory)).
 ## Compilation and transformations
 
 **`torch.compile`.** Every loss is a `torch.library` custom op and traces through
-`torch.compile(..., fullgraph=True)` without graph breaks (PyTorch 2.4 and later; tested
-from 2.5), as does `backend="composed"`. Compiled graphs allocate gradients by Inductor's
-buffer reuse rather than `reuse_logits`; to keep eager reuse inside a compiled model, wrap
-the loss with `torch.compiler.disable`.
+`torch.compile(..., fullgraph=True)` without graph breaks (tested from PyTorch 2.5), as does
+`backend="composed"`. From PyTorch 2.6, this includes dynamic shapes: `dynamic=True`, and
+the recompilation after a shape change such as a smaller last batch (libsdca 0.4.0 raised
+`Unsupported` there under `fullgraph=True`; without it, the call fell back to eager code).
+In a network that we compiled together with the loss, the cross-entropy kernels ran at the
+memory-bandwidth limit, and a training step was nearly as fast as with `F.cross_entropy`
+compiled into it ([technical report](https://mlapin.github.io/libsdca/report/)). Inductor
+decides whether a compiled backward writes the gradient over the logits ([memory](#memory)).
+A CUDA call with static shapes, tensors and Python scalar options is traced as one
+`torch.compiler.nonstrict_trace` region where PyTorch has it, so the compiled function checks
+guards on its arguments only, as for a PyTorch loss.
 
 **Composed proximal losses.** With `backend="composed"`, `proximal_cross_entropy` and
 `proximal_distillation_loss` solve for a root in a traced `torch.while_loop` (unrolled
@@ -336,3 +455,48 @@ criterion(student_logits, teacher_logits).backward()
   ([API.md](API.md#distillation-losses)).
 - A teacher that requires gradients gets PyTorch's gradient; a teacher of another
   floating-point dtype is promoted with the student's.
+
+## Log-softmax and softmax
+
+`log_softmax`, `softmax` and the modules `LogSoftmax`, `Softmax` replace those of
+`torch.nn.functional` and `torch.nn` where one class dominates its row. PyTorch rounds the
+log-probability of such a class to `0` once the other classes' probability falls below eps,
+and its gradient cancels, so `nll_loss(log_softmax(x), y)` loses the target gradient
+$p_y - 1$ of confident rows. The drop-ins keep both to the accuracy of the inputs.
+
+```python
+import torch.nn.functional as F
+from libsdca.torch import log_softmax
+
+loss = F.nll_loss(log_softmax(logits, dim=1), labels)
+```
+
+```text
+log_softmax(input, dim=None, _stacklevel=3, dtype=None)
+softmax(input, dim=None, _stacklevel=3, dtype=None)
+LogSoftmax(dim=None), Softmax(dim=None)
+```
+
+- **Arguments** are PyTorch's, including its implicit `dim` (with its warning) and `dtype`;
+  rows of zero classes and 0-d inputs return PyTorch's results.
+- **Precision:** values and gradients are within a few eps of the exact results, relative to
+  the entry, at the maximum too; the error grows with the spread of the row's scores
+  ([known limits](API.md#known-limits)). 16-bit inputs are computed in `float32` and
+  rounded once; under CUDA autocast they return `float32`, as PyTorch does.
+- **Derivatives:** any order in reverse mode, and forward mode (`torch.func.jvp`,
+  `hessian`) in eager mode; `torch.func.vmap`, `torch.compile(fullgraph=True)` and every
+  device are supported.
+- Eager `log_softmax` has specialized first-order CPU and CUDA kernels for ordinary
+  contiguous 2-D bfloat16 tensors with more than 4,096 classes along dimension 1.
+  The CPU path loads the optional native extension, building it on first use.
+  CUDA uses Triton when the device supports native bfloat16 and a row fits in one
+  block at 32 padded classes per thread. A device with 32-thread warps and a
+  1,024-thread block limit handles up to 32,768 classes. Each width compiles separately.
+  Other shapes, tensor subclasses (including `Parameter`) and architectures use
+  composed tensor operations. A contiguous `(batch, time, vocabulary)` input can use
+  the row kernel by calling `log_softmax(x.view(-1, x.size(-1)), dim=1).view_as(x)`.
+- **Speed:** the drop-ins do more work per row than PyTorch's fused operations; prefer
+  `cross_entropy` where the loss is the cross-entropy of labels or probabilities.
+- **Identical logits:** `kl_div` of a `log_softmax` with itself gives a gradient of the
+  order of rounding, not an exact zero; for distillation use `distillation_loss`
+  ([above](#teacher-logits-and-distillation)).

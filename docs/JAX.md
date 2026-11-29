@@ -93,6 +93,10 @@ examples.
 
 ### Transformations and sharding
 
+- **`jax.jit` of a training step:** in a network that we compiled together with the loss on
+  a GPU, the cross-entropy kernels ran at the memory-bandwidth limit and made one pass fewer
+  over the logits than Optax's softmax cross-entropy
+  ([technical report](https://mlapin.github.io/libsdca/report/)).
 - **`jax.checkpoint`** (`jax.remat`) can recompute the loss's row state in the backward
   pass.
 - **`jax.shard_map`:** shards must hold complete class rows. With the legacy
@@ -161,7 +165,9 @@ explain_backend(topk_hinge_loss, logits, labels, k=2)
 ### Build tools
 
 The CPU handler is compiled on first use, which needs a C++17 compiler and a JAX that
-exposes `jax.ffi` (as for [PyTorch](TORCH.md#build-tools)); no PyTorch is needed.
+exposes `jax.ffi` (as for [PyTorch](TORCH.md#build-tools)); no PyTorch is needed. It
+runs once per JAX version and compiler; with GCC on x86-64 it takes several minutes and
+about 2 GB of memory.
 
 Without them, CPU calls run the same kernels in the prebuilt native library (`libsdca_c`)
 through `jax.experimental.buffer_callback`, under `jit`, `grad` and `vmap`, after one
@@ -225,3 +231,36 @@ backend, in concrete calls and under `jit`, `grad` and `vmap`:
 - Equal logits give the student an **exact zero gradient**
   ([API.md](API.md#distillation-losses)).
 - A differentiated teacher gets PyTorch's gradient.
+
+## Log-softmax and softmax
+
+`libsdca.jax.log_softmax` and `softmax` replace `jax.nn.log_softmax` and `jax.nn.softmax`
+where one class dominates its row. `jax.nn` rounds the log-probability of such a class to
+`0` once the other classes' probability falls below eps, and its derivative cancels, so the
+gradient of $-\log p_y$ vanishes on confident rows. The drop-ins keep both to the accuracy
+of the inputs.
+
+```python
+import jax.numpy as jnp
+from libsdca.jax import log_softmax
+
+loss = -jnp.take_along_axis(log_softmax(logits), labels[:, None], axis=-1).mean()
+```
+
+```text
+log_softmax(x, axis=-1, where=None)
+softmax(x, axis=-1, where=None)
+```
+
+- **Arguments** are `jax.nn`'s: `axis` an int, a tuple of ints or `None` (every axis), and
+  `where` a mask of the included elements (the others give `-inf` and `0`). Integer inputs
+  are promoted as `jnp.exp` promotes them; a complex input raises `TypeError`, a repeated or
+  out-of-bounds `axis` `ValueError`.
+- **Precision:** values and derivatives are within a few eps of the exact results, relative
+  to the entry, at the maximum too; the error grows with the spread of the row's scores, and
+  XLA on the CPU flushes subnormal terms ([known limits](API.md#known-limits)). 16-bit
+  inputs are computed in `float32` and rounded once.
+- **Derivatives:** each function is a `jax.custom_jvp`: `grad`, `jvp`, `vmap`, `jit` and
+  derivatives of any order (`hessian`) work, in forward and reverse mode.
+- **Speed:** they are composed of XLA operations and do more work per row than `jax.nn`;
+  prefer `cross_entropy` where the loss is a cross-entropy.

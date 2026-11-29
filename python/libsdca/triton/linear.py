@@ -4,6 +4,8 @@ import torch
 import triton
 import triton.language as tl
 
+from .common import FP_FUSION
+
 
 @triton.jit
 def _scale_bfloat(G, UP, OUT, n, FULL: tl.constexpr, BLOCK: tl.constexpr):
@@ -26,6 +28,6 @@ def scale_bfloat(gradient: torch.Tensor, factor: torch.Tensor) -> torch.Tensor:
     block = 1024
     out = torch.empty_like(gradient, dtype=torch.bfloat16)
     _scale_bfloat[(triton.cdiv(n, block),)](
-        gradient, factor, out, n, n % block == 0, block, num_warps=4
+        gradient, factor, out, n, n % block == 0, block, num_warps=4, enable_fp_fusion=FP_FUSION
     )
     return out

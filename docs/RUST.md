@@ -1,9 +1,9 @@
 # libsdca for Rust
 
-[All guides](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/README.md) ·
-[Shared API reference](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md)
+[All guides](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/README.md) ·
+[Shared API reference](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md)
 
-Rust bindings to [libsdca](https://github.com/mlapin/libsdca/blob/v0.4.0/README.md),
+Rust bindings to [libsdca](https://github.com/mlapin/libsdca/blob/v0.4.1/README.md),
 accurate and fast classification losses for SDCA and neural networks: SDCA solvers for
 linear and kernel SVMs and softmax classifiers, plus loss, gradient and coordinate-step
 evaluation through the shared C ABI (`include/sdca/c_api.h`;
@@ -12,13 +12,13 @@ evaluation through the shared C ABI (`include/sdca/c_api.h`;
 ## Installation
 
 Install from crates.io with `cargo add libsdca`, or from git with
-`cargo add libsdca --git https://github.com/mlapin/libsdca --tag v0.4.0`.
+`cargo add libsdca --git https://github.com/mlapin/libsdca --tag v0.4.1`.
 
 ### Building
 
 `build.rs` compiles `src/c_api.cpp` with the system C++11 compiler (`CXX`, default `c++`)
 and the flags of `src/native_build.txt`, and links the BLAS of the rule that every build
-shares ([API.md](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#blas)): with `SDCA_BLAS_BACKEND=AUTO` (the default), the first
+shares ([API.md](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#blas)): with `SDCA_BLAS_BACKEND=AUTO` (the default), the first
 system CBLAS that links (Accelerate on macOS, then OpenBLAS, CBLAS or BLAS), else the
 built-in products with a Cargo warning. `BUILTIN` takes the built-in products, `EXTERNAL`
 requires a CBLAS, and `SDCA_BLAS` names one:
@@ -35,7 +35,7 @@ pass `RUSTFLAGS="-C link-arg=-fuse-ld=bfd"` so OpenBLAS's `.ctors` initializer r
 compilation requires `CXX` and `AR` set for the target.
 
 From a source checkout, `cargo run --manifest-path rust/Cargo.toml --example train` runs the
-[example](https://github.com/mlapin/libsdca/blob/v0.4.0/rust/examples/train.rs).
+[example](https://github.com/mlapin/libsdca/blob/v0.4.1/rust/examples/train.rs).
 
 ## Quick start
 
@@ -73,7 +73,7 @@ form (`TopKVariant::Alpha` the other variant).
 | `with_eval_epoch(n)` | `10` | Evaluation period (`0`: only at the end) |
 | `with_eval_on_start(b)` | `false` | Also evaluate before the first epoch |
 | `with_recompute_primal(b)` | `true` | Rebuild the weights from the duals at each evaluation |
-| `with_shrinking(s)` | `Shrinking::Auto` | Active-set shrinking of the hinges ([shrinking](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#shrinking)) |
+| `with_shrinking(s)` | `Shrinking::Auto` | Active-set shrinking of the hinges ([shrinking](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#shrinking)) |
 | `with_seed(seed)` | `0` | Order of the examples in the epochs |
 | `with_num_classes(m)` | largest label + 1 | Number of classes |
 | `with_settings(s)`, `with_precision(p)`, `with_threads(t)` | `Settings::default()` | Arithmetic and threads |
@@ -93,7 +93,7 @@ form (`TopKVariant::Alpha` the other variant).
 ## Array layouts
 
 Every array is row-major and shared with the native library in place: nothing is copied or
-reordered ([layouts](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#array-layouts)).
+reordered ([layouts](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#array-layouts)).
 
 | Array | Shape |
 | --- | --- |
@@ -117,9 +117,9 @@ guarantees the duality gap.
 `Loss::loss_and_grad` and `Solver::coordinate_update`
 compute the rows on several threads with the same results for every count
 (`Threads::FromEnv` by default: `SDCA_NUM_THREADS`, else all available CPUs;
-[threads](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#threads)).
+[threads](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#threads)).
 `loss_and_grad` takes scores of `f32::NEG_INFINITY` or `f64::NEG_INFINITY` as
-[masked classes](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#masked-classes)
+[masked classes](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#masked-classes)
 for every loss. A label out of range is `Error::InvalidArgument` (`Target 7 is out of
 bounds.`, as in PyTorch). A row it cannot compute (`NaN` or `+inf` scores, an invalid row
 of masked classes) gets `NaN` outputs, and the returned `LossReport` counts
@@ -140,7 +140,7 @@ fn main() -> libsdca::Result<()> {
 
 `Loss::loss_and_grad_with_options` takes PyTorch's `cross_entropy` options as `Options`:
 class weights and an ignored label for the single-label losses, label smoothing for
-`CrossEntropy` ([options](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#loss-evaluation-options));
+`CrossEntropy` ([options](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#loss-evaluation-options));
 an option the loss does not take is `Error::InvalidArgument`:
 
 ```rust
@@ -169,7 +169,7 @@ The working precision follows the data type: `Precision::Float32` for `f32` and
 `with_precision(Precision::Float64)` keeps an `f32` fit's iterate in `double` for tighter
 convergence, at `8(d + n)m` extra bytes; the model keeps `f32` arrays. Both check the
 returned model's duality gap in `double`
-([precision](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#precision)).
+([precision](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#precision)).
 
 ```rust
 use libsdca::{Loss, Matrix, Precision, Solver};
@@ -183,5 +183,5 @@ fn main() -> libsdca::Result<()> {
 }
 ```
 
-See [API.md](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md) for all options and
-[shrinking](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#shrinking).
+See [API.md](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md) for all options and
+[shrinking](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#shrinking).

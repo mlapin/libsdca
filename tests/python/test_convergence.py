@@ -92,4 +92,4 @@ class ConvergenceTests:
                         fn(scores, targets, backend=backend, **options)
             with pytest.raises(TypeError):
                 # Deliberately not a tensor target.
-                L.cross_entropy(scores, [0, 1], backend=backend)  # pyright: ignore[reportArgumentType]
+                L.cross_entropy(scores, [0, 1], backend=backend)

@@ -99,16 +99,17 @@ def span(block, shift, shared, B: tl.constexpr, C: tl.constexpr):
 
 
 @triton.jit
-def load(P, row, j, shift, valid, S: tl.constexpr, MASKED: tl.constexpr, other=0):
+def load(P, row, j, shift, valid, S: tl.constexpr, MASKED: tl.constexpr, other=0,
+         POLICY: tl.constexpr = ""):  # fmt: skip
     """Row `row` of P (row stride S) at window positions j: whole vectors unless MASKED.
     Kernels branch once on `inside` (span) and run their chunk body with MASKED False or
     True, so that the compiler sees the unmasked loads and stores of a whole chunk
     together."""
     base = P + row * S - shift
     if MASKED:
-        x = tl.load(base + j, valid, other=other)
+        x = tl.load(base + j, valid, other=other, eviction_policy=POLICY)
     else:
-        x = tl.load(tl.multiple_of(base, 16) + j)
+        x = tl.load(tl.multiple_of(base, 16) + j, eviction_policy=POLICY)
     return x
 
 

@@ -37,7 +37,13 @@ import triton
 import triton.language as tl
 
 from .._limits import FLOAT32
-from . import DISTILLATION_REGISTER_CLASSES, common, rows
+from . import (
+    DISTILLATION_NARROW_CLASSES,
+    DISTILLATION_REGISTER_CLASSES,
+    common,
+    rows,
+    short_distillation_rows,
+)
 from .common import Builder, Call, pow2
 from .math import (
     DBL_MAX,
@@ -1118,7 +1124,15 @@ _PARTIAL = tl.constexpr(12)  # float64 words of a chunk's partial statistics
 
 @triton.jit(do_not_specialize=["TEMP"])
 def _online_partial(
-    Z, Y, P, TEMP, C: tl.constexpr, B: tl.constexpr, CHUNKS: tl.constexpr, TAIL: tl.constexpr = 0
+    Z,
+    Y,
+    P,
+    TEMP,
+    C: tl.constexpr,
+    B: tl.constexpr,
+    CHUNKS: tl.constexpr,
+    TAIL: tl.constexpr = 0,
+    Z_PAD: tl.constexpr = 0,
 ):
     """A row chunk's statistics, independent of the other chunks: maxima, exact counts at
     them and float32 sums of the rest, W about the chunk's student maximum, the chunk's
@@ -1126,9 +1140,19 @@ def _online_partial(
     TAIL: the last chunk holds at most TAIL columns, and the program of the chunk before it
     also takes them, on a tile of TAIL lanes (its partial goes to the last slot)."""
     row = tl.program_id(0).to(tl.int64)
+    Z += row * Z_PAD
     P = doubles(P)
     per_t = _per_t(TEMP, True)
-    shift, shared = rows.shared_shift(Z, Y, row, C, C)
+    if Z_PAD:
+        # Preserve the chunk membership of the packed student. A different
+        # partition changes the summation order for nearly equal distributions.
+        vec: tl.constexpr = 128 // Z.dtype.element_ty.primitive_bitwidth
+        packed = ((row * C) % vec).to(tl.int32)
+        together = packed == rows.misaligned(Y, row, C)
+        shift = tl.where(together, packed, 0)
+        shared = together & (shift == rows.misaligned(Z, row, C))
+    else:
+        shift, shared = rows.shared_shift(Z, Y, row, C, C)
     chunk = tl.program_id(1)
     _online_block(Z, Y, P, row, chunk, chunk, shift, shared, per_t, C, B, CHUNKS)
     if TAIL:
@@ -1333,7 +1357,8 @@ def _far_gradient(cs, ct, valid, per_t, factor, tm, zt, r, big):
 @triton.jit(do_not_specialize=["N", "UP", "TEMP"])
 def _online_backward(Z, Y, R, D, S, G, N, UP, TEMP, C: tl.constexpr, B: tl.constexpr,
                      ROWWISE: tl.constexpr, DIVIDED: tl.constexpr, CHUNKS: tl.constexpr = 0,
-                     TAIL: tl.constexpr = 0, ALIAS: tl.constexpr = False):  # fmt: skip
+                     TAIL: tl.constexpr = 0, ALIAS: tl.constexpr = False,
+                     Z_PAD: tl.constexpr = 0, G_PAD: tl.constexpr = 0):  # fmt: skip
     """The gradient of _online's rows in aligned row chunks (rows.py; G may be Z); rows it
     left to the general path are _backward's. TAIL: as _online_partial, the program of the
     chunk before the last also takes the last chunk's (at most TAIL) columns."""
@@ -1341,6 +1366,8 @@ def _online_backward(Z, Y, R, D, S, G, N, UP, TEMP, C: tl.constexpr, B: tl.const
         Z = G
     S = doubles(S)
     row = tl.program_id(0).to(tl.int64)
+    Z += row * Z_PAD
+    G += row * G_PAD
     rows_ = row + tl.arange(0, 1)
     state = S + rows_ * _STATE
     kind = tl.reshape(tl.load(state + 5), ())
@@ -1400,7 +1427,7 @@ def _online_chunk(Z, Y, G, state, row, j, shift, valid, per_t, factor, C: tl.con
 # rows it leaves. Its column loops are unrolled, and the compile time grows steeply with C
 # (minutes at 20 to 31 classes on an A100, in every process through jax-triton): from 12
 # classes the general path takes the rows, as fast or faster except float32 forward calls.
-_NARROW = 12
+_NARROW = DISTILLATION_NARROW_CLASSES
 _NARROW_ROWS, _NARROW_WARPS = 128, 4
 _GATE = 1024  # rows per _narrow_rescue program (a program none of whose rows is marked returns)
 _CHUNK_FLAGS = tl.constexpr(128)  # flags _narrow_rescue scans at a time
@@ -1542,7 +1569,8 @@ def _narrow_rescue(Z, Y, R, D, V, G, F, N, UP, TEMP, L, T, C: tl.constexpr,
                    ROWWISE: tl.constexpr, DIVIDED: tl.constexpr, VALUES: tl.constexpr,
                    GRAD: tl.constexpr, RECIP_MASS: tl.constexpr, SPARSE: tl.constexpr,
                    REDUCE: tl.constexpr = False, MEAN: tl.constexpr = False,
-                   PARTS: tl.constexpr = 1, ALIAS: tl.constexpr = False):  # fmt: skip
+                   PARTS: tl.constexpr = 1, ALIAS: tl.constexpr = False,
+                   WIDE_RESCUE: tl.constexpr = False):  # fmt: skip
     """The rows _narrow marked, through the general register path (BF16: the sparse rows
     first), ROWS at a time; a program of GATE rows that _narrow left none of skips that.
     F 2: the row's value is stored. REDUCE: each program then writes the sum of its rows'
@@ -1556,7 +1584,7 @@ def _narrow_rescue(Z, Y, R, D, V, G, F, N, UP, TEMP, L, T, C: tl.constexpr,
     if tl.max(tl.load(F + gate, gate < N, other=0).to(tl.int32), 0) != 0:
         _rescue_gate(
             Z, Y, R, D, V, G, F, N, UP, TEMP, start, C, B, ROWS, GATE, ROWWISE, DIVIDED,
-            VALUES, GRAD, RECIP_MASS, SPARSE,
+            VALUES, GRAD, RECIP_MASS, SPARSE, WIDE_RESCUE,
         )  # fmt: skip
     if REDUCE:
         _last_program_sum(V, L, T, gate, N, MEAN, PARTS)
@@ -1596,9 +1624,9 @@ def _last_program_sum(V, L, T, gate, N, MEAN: tl.constexpr, PARTS: tl.constexpr)
 def _rescue_gate(Z, Y, R, D, V, G, F, N, UP, TEMP, start, C: tl.constexpr, B: tl.constexpr,
                  ROWS: tl.constexpr, GATE: tl.constexpr, ROWWISE: tl.constexpr,
                  DIVIDED: tl.constexpr, VALUES: tl.constexpr, GRAD: tl.constexpr,
-                 RECIP_MASS: tl.constexpr, SPARSE: tl.constexpr):  # fmt: skip
+                 RECIP_MASS: tl.constexpr, SPARSE: tl.constexpr,
+                 WIDE_RESCUE: tl.constexpr):  # fmt: skip
     """_narrow_rescue's rows: the general path on the marked rows of one gate."""
-    per_t = _per_t(TEMP, True)
     for chunk in range(0, GATE, _CHUNK_FLAGS):
         index = start + chunk + tl.arange(0, _CHUNK_FLAGS)
         pending = tl.load(F + index, index < N, other=0) != 0
@@ -1612,14 +1640,22 @@ def _rescue_gate(Z, Y, R, D, V, G, F, N, UP, TEMP, start, C: tl.constexpr, B: tl
             flag = tl.load(F + row, live, other=0)
             live &= flag != 0
             if SPARSE:
-                live = _sparse_bfloat_rows(
-                    Z, Y, V, G, R, D, row, live, f64(TEMP), UP, C, B, ROWWISE, DIVIDED, VALUES,
-                    GRAD,
+                # A close row has an accepted value and needs the double
+                # gradient below. Other bf16 rows retain the sparse evaluator.
+                sparse = live & (flag != 2) if WIDE_RESCUE else live
+                pending_sparse = _sparse_bfloat_rows(
+                    Z, Y, V, G, R, D, row, sparse, f64(TEMP), UP, C, B, ROWWISE, DIVIDED,
+                    VALUES, GRAD,
                 )  # fmt: skip
+                live = pending_sparse | (live & ~sparse)
             if tl.sum(live.to(tl.int32), 0) != 0:
+                # Rounded float32 probabilities can change the sign of a close
+                # difference. The wide tile's out-of-range rows use the same
+                # cancellation-aware double evaluator, including its far tails.
                 _general_rows(
-                    Z, Y, R, D, V, G, row, live, flag == 2, per_t, UP, C, B, ROWS, True,
-                    ROWWISE, DIVIDED, VALUES, GRAD, False, 0.0, False, RECIP_MASS,
+                    Z, Y, R, D, V, G, row, live, flag == 2, _per_t(TEMP, not WIDE_RESCUE), UP,
+                    C, B, ROWS, not WIDE_RESCUE, ROWWISE, DIVIDED, VALUES, GRAD, False,
+                    0.0, False, RECIP_MASS and not WIDE_RESCUE,
                 )  # fmt: skip
 
 
@@ -1705,6 +1741,126 @@ def _medium_gradient(es, et, inv_s, inv_t, factor):
     return (g.to(tl.float64) * factor[None, :, None]) + 0.0
 
 
+# The same smallest ordinary mass as _medium_precise: 2^-64 remains normal in float32.
+_SHORT_SPREAD = tl.constexpr(44.3614195558365)
+
+
+@triton.jit
+def _short_inv(x):
+    """A reciprocal of a bounded positive normalizer, refined twice in float64."""
+    r = (1.0 / x.to(tl.float32)).to(tl.float64)
+    r = tl.fma(r, tl.fma(-x, r, 1.0), r)
+    return tl.fma(r, tl.fma(-x, r, 1.0), r)
+
+
+@triton.jit
+def _short_mass_log1p(tail):
+    """log1p(tail) for a finite normalizer of 1 to C. Power-of-two scaling keeps
+    the mantissa in [1/sqrt(2), sqrt(2)]; k=0 retains small tails explicitly."""
+    s = 1.0 + tail
+    k = (s.to(tl.uint64, bitcast=True) >> 52).to(tl.int32) - 1023
+    power = ((1023 - k).to(tl.int64) << 52).to(tl.float64, bitcast=True)
+    m = s * power
+    large = m > 1.4142135623730951
+    m = tl.where(large, 0.5 * m, m)
+    k += large.to(tl.int32)
+    r = tl.where(k == 0, tail, m - 1.0) * _short_inv(m + 1.0)
+    z = r * r
+    p = tl.fma(z, 1.0 / 17.0, 1.0 / 15.0)
+    p = tl.fma(z, p, 1.0 / 13.0)
+    p = tl.fma(z, p, 1.0 / 11.0)
+    p = tl.fma(z, p, 1.0 / 9.0)
+    p = tl.fma(z, p, 1.0 / 7.0)
+    p = tl.fma(z, p, 1.0 / 5.0)
+    p = tl.fma(z, p, 1.0 / 3.0)
+    return tl.fma(k.to(tl.float64), 0.6931471805599453, (2.0 * r) * tl.fma(z, p, 1.0))
+
+
+@triton.jit
+def _short_mass(d):
+    """exp(-d) on the ordinary mass range [0, 64 ln(2)]. A centered power-of-two range reduction keeps the degree-12
+    exponential polynomial in |r| <= log(2)/2, with bounded double rounding error."""
+    x = -tl.minimum(_SHORT_SPREAD, d.to(tl.float64))
+    k = tl.floor(tl.fma(x, 1.4426950408889634, 0.5)).to(tl.int32)
+    f = k.to(tl.float64)
+    r = tl.fma(f, -0.6931471805599453, x)
+    r = tl.fma(f, -2.3190468138462996e-17, r)
+    r2 = r * r
+    r4 = r2 * r2
+    p11 = tl.fma(r, 1.0 / 39916800.0, 1.0 / 3628800.0)
+    p9 = tl.fma(r, 1.0 / 362880.0, 1.0 / 40320.0)
+    p7 = tl.fma(r, 1.0 / 5040.0, 1.0 / 720.0)
+    p5 = tl.fma(r, 1.0 / 120.0, 1.0 / 24.0)
+    p3 = tl.fma(r, 1.0 / 6.0, 0.5)
+    m = tl.fma(
+        r4,
+        tl.fma(r4, tl.fma(r4, 1.0 / 479001600.0, tl.fma(r2, p11, p9)), tl.fma(r2, p7, p5)),
+        tl.fma(r2, p3, 1.0 + r),
+    )
+    power = ((k + 1023).to(tl.int64) << 52).to(tl.float64, bitcast=True)
+    return m * power
+
+
+@triton.jit
+def _short_grad_mass(es, et, peak, teacher_peak, inv_t, tail):
+    """Difference of probabilities; subtract the remaining tails at a shared maximum."""
+    inv_s = _short_inv(tl.sum(tl.sum(es, 2), 0))
+    q = es * inv_s[None, :, None]
+    p = et * inv_t[None, :, None]
+    teacher_ties = tl.sum(tl.sum(teacher_peak.to(tl.int32), 2), 0)
+    teacher_tail = tl.sum(tl.sum(tl.where(teacher_peak, 0.0, et), 2), 0) + (teacher_ties - 1)
+    common_peak = peak & teacher_peak
+    tail_difference = teacher_tail - tail
+    peak_gradient = (tail_difference * inv_s) * inv_t
+    g = tl.where(common_peak, peak_gradient[None, :, None], q - p)
+    numerator = tl.where(common_peak, tl.abs(tail_difference)[None, :, None], tl.abs(g))
+    magnitude = tl.where(
+        common_peak, tl.maximum(tail, teacher_tail)[None, :, None], tl.maximum(p, q)
+    )
+    return g, numerator, magnitude
+
+
+@triton.jit
+def _short_bounded(V, G, F, R, D, UP, row, live, offsets, valid, z, y, zm, ym,
+                   inv_temperature, ROWWISE: tl.constexpr, DIVIDED: tl.constexpr,
+                   VALUES: tl.constexpr, GRAD: tl.constexpr, SPARSE: tl.constexpr, C: tl.constexpr):  # fmt: skip
+    """Use the same bounded binary64 value in forward and value_and_grad.
+    F=1 sends exceptional values and gradients to rescue. F=2 keeps this
+    value and requests only a more accurate probability difference."""
+    ds = (zm.to(tl.float64)[None, :, None] - z.to(tl.float64)) * inv_temperature
+    dt = (ym.to(tl.float64)[None, :, None] - y.to(tl.float64)) * inv_temperature
+    regular = (ds >= 0.0) & (ds <= _SHORT_SPREAD) & (dt >= 0.0) & (dt <= _SHORT_SPREAD)
+    bad = tl.max(tl.max((valid & ~regular).to(tl.int32), 2), 0) != 0
+    other = bad | (zm <= _MEDIUM_PAD) | (ym <= _MEDIUM_PAD)
+    if SPARSE:
+        # The sparse rescue writes its own value. Give it the same sparse
+        # bfloat16 rows for both calls, regardless of their gradient.
+        changed = tl.sum(tl.sum((valid & (z != y)).to(tl.int32), 2), 0)
+        other |= changed <= C // 4
+    mine = live & ~other
+    es = tl.where(valid, _short_mass(ds), 0.0)
+    et = tl.where(valid, _short_mass(dt), 0.0)
+    inv_t = _short_inv(tl.sum(tl.sum(et, 2), 0))
+    peak = valid & (ds == 0)
+    ties = tl.sum(tl.sum(peak.to(tl.int32), 2), 0)
+    tail = tl.sum(tl.sum(tl.where(peak, 0.0, es), 2), 0) + (ties - 1)
+    if VALUES:
+        cross = tl.sum(tl.sum(tl.where(valid, et * ds, 0.0), 2), 0)
+        tl.store(V + row, _short_mass_log1p(tail) + cross * inv_t, mine)
+    flag = other.to(tl.int32)
+    if GRAD:
+        teacher_peak = valid & (dt == 0)
+        g, numerator, magnitude = _short_grad_mass(es, et, peak, teacher_peak, inv_t, tail)
+        uncertain = valid & (numerator <= 2.0**-24 * magnitude)
+        close = mine & (tl.max(tl.max(uncertain.to(tl.int32), 2), 0) != 0)
+        flag = tl.where(close, 2, flag)
+        factor = scale(UP, R, D, row, live, ROWWISE, DIVIDED) * inv_temperature
+        tl.store(
+            G + offsets, g * factor[None, :, None] + 0.0, valid & (mine & ~close)[None, :, None]
+        )
+    tl.store(F + row, flag.to(tl.uint8), live)
+
+
 @triton.jit
 def _medium_precise(V, S, G, F, R, D, UP, row, live, offsets, valid, z, y, zm, ym, gap, ds, dt,
                     temperature, C: tl.constexpr, ROWS: tl.constexpr, ROWWISE: tl.constexpr,
@@ -1767,7 +1923,7 @@ def _medium(Z, Y, R, D, V, S, G, F, N, UP, TEMP, K, C: tl.constexpr, NB: tl.cons
             W: tl.constexpr, ROWS: tl.constexpr, ROWWISE: tl.constexpr, DIVIDED: tl.constexpr,
             VALUES: tl.constexpr, GRAD: tl.constexpr, SAVE: tl.constexpr,
             SPARSE: tl.constexpr, PRECISE: tl.constexpr = False, REDUCE: tl.constexpr = False,
-            ALIAS: tl.constexpr = False):  # fmt: skip
+            ALIAS: tl.constexpr = False, BOUNDED: tl.constexpr = False):  # fmt: skip
     """Values, a joint gradient (GRAD) or saved state (SAVE) of 16-bit rows; F marks the rows
     left to _narrow_rescue. Columns off the row read _MEDIUM_PAD, which adds nothing to the
     sums, so the element loop needs no masks; non-finite entries and differences to the
@@ -1782,6 +1938,31 @@ def _medium(Z, Y, R, D, V, S, G, F, N, UP, TEMP, K, C: tl.constexpr, NB: tl.cons
     live = row < N
     offsets, valid, z, y = _medium_tile(Z, Y, row, live, C, NB, W)
     zm, ym = tl.reduce(tl.reduce((z, y), 2, _max2), 0, _max2)
+    if BOUNDED:
+        _short_bounded(
+            V,
+            G,
+            F,
+            R,
+            D,
+            UP,
+            row,
+            live,
+            offsets,
+            valid,
+            z,
+            y,
+            zm,
+            ym,
+            1.0 / temperature,
+            ROWWISE,
+            DIVIDED,
+            VALUES,
+            GRAD,
+            SPARSE,
+            C,
+        )
+        return
     ds = zm[None, :, None] - z
     dt = ym[None, :, None] - y
     # The largest change of the centered scores (invariant to shifting either row): the
@@ -1916,12 +2097,21 @@ def _forward(
     REGISTER_BFLOAT: tl.constexpr = False,
     ONLINE: tl.constexpr = False,
     STRIDE: tl.constexpr = 5,
+    Z_PAD: tl.constexpr = 0,
+    G_PAD: tl.constexpr = 0,
 ):
     """Row values, and either the register-row gradient or the five saved statistics:
     two maxima, two normalizers (negative first reciprocal on bounded rows, logs elsewhere)
     and their log ratio. ONLINE: only the rows _online left to the general path."""
     if ALIAS:
         Z = G
+    # Each streamed program owns one row. Rebase its pointers so the existing
+    # dense-row helpers address that row in padded storage.
+    if Z_PAD or G_PAD:
+        tl.static_assert(ROWS == 1)
+        pid = tl.program_id(0).to(tl.int64)
+        Z += pid * Z_PAD
+        G += pid * G_PAD
     S = doubles(S)
     per_t = tl.full((), FIXED_T, tl.float64) if FIXED_T != 0.0 else _per_t(TEMP, FP32)
     row = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
@@ -2036,9 +2226,10 @@ def _general_rows(Z, Y, R, D, V, G, row, live, value_accepted, per_t, UP,
 
 @triton.jit(do_not_specialize=["TEMP"])
 def _rescue_partition(Z, Y, S, TEMP, C: tl.constexpr, B: tl.constexpr, FP32: tl.constexpr,
-                      ONLINE: tl.constexpr = False, STRIDE: tl.constexpr = 5):  # fmt: skip
+                      ONLINE: tl.constexpr = False, STRIDE: tl.constexpr = 5, Z_PAD: tl.constexpr = 0):  # fmt: skip
     """Refine nearly equal streamed partitions in the saved state before the pullback."""
     row = tl.program_id(0).to(tl.int64) + tl.arange(0, 1)
+    Z += tl.program_id(0).to(tl.int64) * Z_PAD
     S = doubles(S)
     if ONLINE:
         if tl.reshape(tl.load(S + row * STRIDE + 5), ()) != _GENERAL:
@@ -2105,12 +2296,17 @@ def _backward(
     LONG_RATIO: tl.constexpr = False,
     ONLINE: tl.constexpr = False,
     STRIDE: tl.constexpr = 5,
+    Z_PAD: tl.constexpr = 0,
+    G_PAD: tl.constexpr = 0,
 ):
     """Gradient from five saved statistics, B columns per program (G may be Z).
     A full register row also corrects its gradient sum. ONLINE: _online's rows take
     _online_gradient."""
     if ALIAS:
         Z = G
+    pid = tl.program_id(0).to(tl.int64)
+    Z += pid * Z_PAD
+    G += pid * G_PAD
     S = doubles(S)
     per_t = tl.full((), FIXED_T, tl.float64) if FIXED_T != 0.0 else _per_t(TEMP, FP32)
     dtype = per_t.dtype
@@ -3443,7 +3639,16 @@ def plan(call: Call) -> common.Plan:  # noqa: C901 - one launch plan per path
     shared = ("S", "V") if online and call.values else ("S",) if online else ()
     register_bfloat = not streamed and fp32 and call.dtype == call.target == "bfloat16"
     stream_float = streamed and fp32 and call.dtype == "float32"
-    if not streamed and fp32 and c < _NARROW:
+    # A fused register tile computes a scalar primal and, when requested, its gradient.
+    short_bounded = (
+        fp32
+        and call.dtype == call.target
+        and call.dtype in ("float32", "bfloat16")
+        and short_distillation_rows(call.reduction_rows or n, c, call.temperature)
+        and call.saved != common.SAVED
+        and (bool(call.reduction) if call.values else call.grad)
+    )
+    if not streamed and fp32 and c < _NARROW and not short_bounded:
         # One row per thread, and the general register path for the rows it leaves.
         grid = (common.cdiv(n, _NARROW_ROWS),)
         flags = dict(args, F=b.array("F", (n,), "uint8"))
@@ -3480,7 +3685,17 @@ def plan(call: Call) -> common.Plan:  # noqa: C901 - one launch plan per path
         lanes = max(1, block // _MEDIUM_ELEMS)
         width = lanes * min(8, c & -c)
         warps, rows = (lanes // 32, 1) if lanes >= 32 else (4, 128 // lanes)
-        geometry = dict(C=c, NB=block // width, W=width, ROWS=rows)
+        if short_bounded:
+            # Use two to four columns per group. Two avoids the scalar tile's
+            # register spills at odd strides; four bounds per-row shuffle work.
+            # Only materialize the next power-of-two class axis in this pass.
+            # The general rescue still uses its original minimum register block.
+            tile = pow2(c)
+            width = min(tile, max(2, min(4, c & -c)))
+            rows, warps = 64 // width, 1
+        else:
+            tile = block
+        geometry = dict(C=c, NB=tile // width, W=width, ROWS=rows)
         grid = (common.cdiv(n, rows),)
         flags = dict(args, F=b.array("F", (n,), "uint8"))
         fused, folded = _rescue_reduction(b, call, flags)
@@ -3491,7 +3706,8 @@ def plan(call: Call) -> common.Plan:  # noqa: C901 - one launch plan per path
                 DIVIDED=call.divided, PRECISE=precise, **geometry,
             )  # fmt: skip
         else:
-            save = call.saved == common.SAVE
+            # The former narrow scalar path saved no normalization buffer.
+            save = call.saved == common.SAVE and not short_bounded
             flags["S"] = b.stats(_MEDIUM_STATE.value) if save else args["Z"]
             written = (("V", call.values), ("S", save), ("F", True), ("G", call.grad))
             written += (("K", bool(fused)),)
@@ -3499,7 +3715,8 @@ def plan(call: Call) -> common.Plan:  # noqa: C901 - one launch plan per path
                 _medium, grid, flags, warps, state=tuple(k for k, on in written if on),
                 ROWWISE=call.rowwise, DIVIDED=call.divided,
                 VALUES=call.values, GRAD=call.grad, SAVE=save, SPARSE=register_bfloat,
-                PRECISE=precise, enable_reflect_ftz=False, **fused, **geometry,
+                PRECISE=precise, BOUNDED=short_bounded,
+                enable_reflect_ftz=False, **fused, **geometry,
             )  # fmt: skip
         values = call.values and call.saved != common.SAVED
         partial = tuple(k for k, on in (("V", values), ("G", call.grad)) if on)
@@ -3511,7 +3728,7 @@ def plan(call: Call) -> common.Plan:  # noqa: C901 - one launch plan per path
                 ROWS=max(1, _BFLOAT_LANES // block), GATE=_GATE, ROWWISE=call.rowwise,
                 DIVIDED=call.divided, VALUES=values, GRAD=call.grad,
                 RECIP_MASS=call.dtype == "float32", SPARSE=register_bfloat,
-                enable_reflect_ftz=False, **folded,
+                WIDE_RESCUE=short_bounded, enable_reflect_ftz=False, **folded,
             )  # fmt: skip
         return b.plan()
     if streamed:
@@ -3533,6 +3750,7 @@ def plan(call: Call) -> common.Plan:  # noqa: C901 - one launch plan per path
     fixed_t = call.temperature if not fp32 and math.frexp(call.temperature)[0] == 0.5 else 0.0
     reciprocal = 1.0 / fixed_t if streamed and 2.0**-1000 <= fixed_t <= 2.0**1000 else 0.0
     meta = dict(b.flags(), FP32=fp32, ROWS=rows, FIXED_T=fixed_t, RECIPROCAL=reciprocal)
+    meta.update(Z_PAD=call.sz - c, G_PAD=call.sg - c)
     meta["GRAD"] = call.grad or stats
     if not (stats and call.saved == common.SAVED):
         first = dict(args, G=args["Z"]) if stats else args
@@ -3542,7 +3760,7 @@ def plan(call: Call) -> common.Plan:  # noqa: C901 - one launch plan per path
             partial = b.array("Q", (n, chunks, 12), "float64")
             b.launch(
                 _online_partial, (n, chunks - (1 if tail else 0)), dict(args, P=partial),
-                online_warps, C=c, B=width, CHUNKS=chunks, TAIL=tail,
+                online_warps, C=c, B=width, CHUNKS=chunks, TAIL=tail, Z_PAD=call.sz - c,
             )  # fmt: skip
             b.launch(
                 _online, (n,), dict(args, P=partial), 1, CHUNKS=chunks, CP=pow2(chunks),
@@ -3584,6 +3802,7 @@ def plan(call: Call) -> common.Plan:  # noqa: C901 - one launch plan per path
                 FP32=fp32,
                 ONLINE=online,
                 STRIDE=stride,
+                Z_PAD=call.sz - c,
                 enable_reflect_ftz=False,
             )
     if call.grad and stats:
@@ -3601,6 +3820,8 @@ def plan(call: Call) -> common.Plan:  # noqa: C901 - one launch plan per path
                 DIVIDED=call.divided,
                 CHUNKS=chunks,
                 TAIL=tail,
+                Z_PAD=call.sz - c,
+                G_PAD=call.sg - c,
             )
         b.launch(
             _backward,

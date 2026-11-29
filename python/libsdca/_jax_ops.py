@@ -387,16 +387,17 @@ def _value(
 def _joint_distillation(scores: jax.Array, target: jax.Array, rows: Rows) -> bool:
     if not (
         _jax_results.available
-        and scores.dtype == target.dtype == jnp.bfloat16
+        and scores.dtype == target.dtype
         and rows.precision != PRECISIONS["float64"]
         and platform(scores) == "gpu"
     ):
         return False
-    from .triton import DISTILLATION_REGISTER_CLASSES
+    from .triton import DISTILLATION_REGISTER_CLASSES, short_distillation_rows
 
-    # The register kernel computes the row value and its gradient together.
-    # The streaming kernel saves its normalizers for the separate backward.
-    return scores.shape[-1] <= DISTILLATION_REGISTER_CLASSES
+    classes = scores.shape[-1]
+    if scores.dtype == jnp.float32:
+        return short_distillation_rows(scores.size // max(1, classes), classes, rows.temperature)
+    return scores.dtype == jnp.bfloat16 and classes <= DISTILLATION_REGISTER_CLASSES
 
 
 def _joint_cuda(scores: jax.Array, target: jax.Array, rows: Rows) -> bool:
@@ -415,6 +416,14 @@ def _forward(
     gpu_joint = _joint_cuda(s, t, rows)
     if reduction != "none" and scores.perturbed and (gpu_joint or platform(s) == "cpu"):
         unit = _row_factors(jnp.ones((), dtype), row_dtype, reduction, d)
+        if gpu_joint:
+            from .triton import short_distillation_rows
+
+            classes = s.shape[-1]
+            if short_distillation_rows(s.size // max(1, classes), classes, rows.temperature):
+                # The uniform unit cotangent of distillation has a shape-defined
+                # divisor. The launcher passes 1/N in binary64, as torch does.
+                unit = jnp.empty((0,), dtype)
         value, gradient = _call(s, t, w, e, unit, rows, False, both=True, reduction=reduction)
         values = value
         if gpu_joint and rows.kind == KINDS["distillation"] and isinstance(s, jax.core.Tracer):

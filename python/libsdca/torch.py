@@ -1,6 +1,9 @@
 """PyTorch losses: one function and one module per loss (cross_entropy and CrossEntropyLoss,
 topk_cross_entropy, the hinges, the multilabel losses, proximal_cross_entropy, the
-distillation losses and linear_cross_entropy).
+distillation losses and linear_cross_entropy), and accurate drop-ins of
+torch.nn.functional.log_softmax and softmax (and their modules; _torch_softmax);
+check_gradient and check_loss (_torch_checks) compare a loss's gradient with an accurate
+reference and with the invariants of its kind.
 
 backend="auto" (and its synonym "kernel") runs libsdca's kernels: the CPU kernels built on
 first use (_torch_cpu.cpp; without them the same kernels of the native library,
@@ -30,22 +33,28 @@ __all__ = [
     "CrossEntropyLoss",
     "DistillationLoss",
     "LinearCrossEntropyLoss",
+    "LogSoftmax",
     "MulticlassHingeLoss",
     "MultilabelCrossEntropyLoss",
     "MultilabelHingeLoss",
     "ProximalCrossEntropyLoss",
     "ProximalDistillationLoss",
+    "Softmax",
     "TopKCrossEntropyLoss",
     "TopKHingeLoss",
+    "check_gradient",
+    "check_loss",
     "cross_entropy",
     "distillation_loss",
     "explain_backend",
     "linear_cross_entropy",
+    "log_softmax",
     "multiclass_hinge_loss",
     "multilabel_cross_entropy",
     "multilabel_hinge_loss",
     "proximal_cross_entropy",
     "proximal_distillation_loss",
+    "softmax",
     "topk_cross_entropy",
     "topk_hinge_loss",
 ]
@@ -55,6 +64,52 @@ Backend = Literal["auto", "kernel", "composed"]
 TORCH = _f.Framework(
     "dim", "dimension", {torch.float32: "float32", torch.float64: "float64"}, "torch"
 )
+
+# Dynamo guards every global, function and option that it reads while tracing the front end
+# (about 340 guard lines for cross_entropy, against 30 for PyTorch's), and checks them on
+# every call of the compiled function: about 20 us of host time, which decides small calls
+# replayed as CUDA graphs. CUDA calls with static shapes and plain arguments therefore pass
+# the front end to torch.compiler.nonstrict_trace: aot_autograd traces the same checks and
+# operators (the same graph), and Dynamo guards only the arguments.
+_NONSTRICT = getattr(torch.compiler, "nonstrict_trace", None)
+_DYNAMO = getattr(torch.compiler, "is_dynamo_compiling", None)
+try:  # Dynamo answers it without a guard; type(size) is int holds for symbolic sizes too.
+    from torch.fx.experimental.symbolic_shapes import has_static_value as _STATIC
+except ImportError:
+    _STATIC = None
+_PLAIN = (bool, int, float, str, type(None))
+
+
+def _opaque(args: tuple[Any, ...], kwargs: dict[str, Any], static: Callable[[Any], bool]) -> bool:
+    """Whether Dynamo can leave a loss call to aot_autograd: CUDA logits first, every tensor
+    a plain tensor of static shape, the other arguments Python scalars, strings or None,
+    and no torch.func transform. Others (dynamic shapes, DTensor, the CPU, whose graphs
+    reuse produced logits) are traced as before."""
+    if not args or type(args[0]) is not torch.Tensor or not args[0].is_cuda:
+        return False
+    for value in (*args, *kwargs.values()):
+        if type(value) is torch.Tensor:
+            if not all(static(size) for size in value.shape):
+                return False
+        elif type(value) not in _PLAIN:
+            return False
+    return not _ops._transformed()
+
+
+def _traced_opaque(function: Callable[..., torch.Tensor]) -> Callable[..., torch.Tensor]:
+    """function, whose calls that _opaque admits Dynamo leaves to aot_autograd."""
+    tracing, static = _DYNAMO, _STATIC
+    if _NONSTRICT is None or tracing is None or static is None:  # older PyTorch
+        return function
+    traced = _NONSTRICT(function)
+
+    @functools.wraps(function)
+    def loss(*args: Any, **kwargs: Any) -> torch.Tensor:
+        if tracing() and _opaque(args, kwargs, static):
+            return traced(*args, **kwargs)
+        return function(*args, **kwargs)
+
+    return loss
 
 
 _KINDS: dict[torch.dtype, str] = {}
@@ -164,7 +219,9 @@ def _rows(scores: torch.Tensor) -> torch.Tensor:
 
 def _why_not(p: Prepared, call: _f.Call) -> str | None:
     """None where a kernel computes a prepared call, else why not."""
-    return _ops.kernels(p.z.device, p.z.dtype, p.shape.numel(), p.z.shape[-1], call.kind, call.k)
+    return _ops.kernels(
+        p.z.device, p.z.dtype, p.shape.numel(), p.z.shape[-1], _f.KINDS[call.name], call.k
+    )
 
 
 def explained(p: Prepared, call: _f.Call, label_smoothing: float = 0.0) -> tuple[str, str]:
@@ -217,15 +274,18 @@ def run(call: _f.Call, p: Prepared, label_smoothing: float = 0.0) -> torch.Tenso
     else:
         _ops.warn_launcher(scores)
         grad = torch.is_grad_enabled() and z.requires_grad
+        # A compiled backward may write the gradient over the logits; Inductor's lowering of
+        # libsdca::gradient checks that nothing else can read them (_ops.gradient).
+        overwrite = grad and call.reuse_logits and not target_grad
         if grad and scores.is_cuda and not _ops._transformed():
-            value = _ops.CudaLoss.apply(scores, target, p.weight, rows, reduction)
+            value = _ops.CudaLoss.apply(scores, target, p.weight, rows, reduction, overwrite)
         else:
             reuse = grad and call.reuse_logits and _ops.compiled_cpu_labels(z, target, rows)
             # The target has a separate pullback below. A fixed score tensor needs
             # no kernel backward even when the target requires a derivative.
             kernel_target = target.detach() if target_grad else target
             value, _ = _ops.Loss.apply(
-                scores, kernel_target, p.weight, rows, reduction, grad, reuse, 0
+                scores, kernel_target, p.weight, rows, reduction, grad, reuse, 0, overwrite
             )
     if target_grad:
         from ._composed import xp_torch
@@ -470,6 +530,7 @@ def _check_ce_weight_dtype(weight: torch.Tensor, logits: torch.Tensor) -> None:
 
 
 @_f.loss_function
+@_traced_opaque
 def cross_entropy(
     input: torch.Tensor,
     target: torch.Tensor,
@@ -509,6 +570,7 @@ def cross_entropy(
 
 
 @_f.loss_function
+@_traced_opaque
 def topk_cross_entropy(
     logits: torch.Tensor,
     target: torch.Tensor,
@@ -539,6 +601,7 @@ def topk_cross_entropy(
 
 
 @_f.loss_function
+@_traced_opaque
 def multiclass_hinge_loss(
     logits: torch.Tensor,
     target: torch.Tensor,
@@ -569,6 +632,7 @@ def multiclass_hinge_loss(
 
 
 @_f.loss_function
+@_traced_opaque
 def topk_hinge_loss(
     logits: torch.Tensor,
     target: torch.Tensor,
@@ -604,6 +668,7 @@ def topk_hinge_loss(
 
 
 @_f.loss_function
+@_traced_opaque
 def proximal_cross_entropy(
     logits: torch.Tensor,
     target: torch.Tensor,
@@ -632,6 +697,7 @@ def proximal_cross_entropy(
 
 
 @_f.loss_function
+@_traced_opaque
 def multilabel_cross_entropy(
     logits: torch.Tensor,
     target: torch.Tensor,
@@ -655,6 +721,7 @@ def multilabel_cross_entropy(
 
 
 @_f.loss_function
+@_traced_opaque
 def multilabel_hinge_loss(
     logits: torch.Tensor,
     target: torch.Tensor,
@@ -680,6 +747,7 @@ def multilabel_hinge_loss(
 
 
 @_f.loss_function
+@_traced_opaque
 def distillation_loss(
     student: torch.Tensor,
     teacher: torch.Tensor,
@@ -734,6 +802,7 @@ def distillation_loss(
 
 
 @_f.loss_function
+@_traced_opaque
 def proximal_distillation_loss(
     student: torch.Tensor,
     teacher: torch.Tensor,
@@ -788,8 +857,9 @@ _SINGLE_LABEL_DOC = """
             "float64" (or torch.float32, torch.float64).
         reuse_logits: Whether the kernels' backward writes the gradient over logits computed
             by the autograd graph (never a leaf) where nothing else references them. Where
-            something does, it allocates a new gradient and warns once per process. False
-            never reuses them and never warns.
+            something does, it allocates a new gradient and warns once per process. Inside
+            torch.compile, Inductor decides (docs/TORCH.md, Memory). False never reuses them
+            and never warns.
 
     Returns:
         Per-example losses (logits.shape without dim) or their reduction, in
@@ -885,7 +955,11 @@ def explain_backend(
         return explain(*args, **kwargs)
     explain = _EXPLAINERS.get(loss) if callable(loss) else None
     if explain is None:
-        raise TypeError(f"{loss!r} is not a libsdca.torch loss function")
+        raise TypeError(
+            f"{loss!r} is not a libsdca.torch loss function or module: pass the loss itself with the "
+            "call's arguments, e.g. explain_backend(cross_entropy, logits, target, "
+            "reduction='sum'), not a wrapper (lambda, functools.partial, compiled function)"
+        )
     signature = inspect.signature(loss)
     _f.check_keywords(_f.loss_name(loss), kwargs, signature.parameters)
     bound = signature.bind(*args, **kwargs)
@@ -899,6 +973,15 @@ class _Loss(nn.Module):
 
     _function: Callable[..., torch.Tensor]
     _signature: ClassVar[inspect.Signature]
+    # The option names stored as attributes, and the class weight buffer's name: a class
+    # attribute, so that torch.compile reads it as a constant.
+    _layout: ClassVar[tuple[tuple[str, ...], str | None]]
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        name = cls._weight_name()
+        names = tuple(cls._signature.parameters)
+        cls._layout = tuple(key for key in names if key != name), name if name in names else None
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__()
@@ -933,7 +1016,7 @@ class _Loss(nn.Module):
         """The loss of the tensors with the stored options (the call checks their values; their
         names are the signature's, so the unchecked function takes them)."""
         cls = type(self)
-        names, weight = _module_layout(cls)
+        names, weight = cls._layout
         attributes = self.__dict__
         options = {key: attributes[key] for key in names}
         if weight is not None:
@@ -947,14 +1030,6 @@ class _Loss(nn.Module):
         options = self._options()
         options.pop(self._weight_name(), None)
         return ", ".join(f"{key}={value!r}" for key, value in options.items())
-
-
-@functools.cache
-def _module_layout(cls: type[_Loss]) -> tuple[tuple[str, ...], str | None]:
-    """The option names a module class stores as attributes, and its class weight buffer's."""
-    name = cls._weight_name()
-    names = tuple(cls._signature.parameters)
-    return tuple(key for key in names if key != name), name if name in names else None
 
 
 def _unchecked(function: Callable[..., torch.Tensor]) -> Callable[..., torch.Tensor]:
@@ -1030,6 +1105,7 @@ class ProximalDistillationLoss(_module(proximal_distillation_loss)):
 
 from ._torch_linear import LinearCrossEntropyLoss, linear_cross_entropy  # noqa: E402
 from ._torch_linear import explain as _explain_linear  # noqa: E402
+from ._torch_softmax import LogSoftmax, Softmax, log_softmax, softmax  # noqa: E402
 
 _EXPLAINERS: dict[Callable[..., Any], Callable[..., tuple[str, str]]] = {
     cross_entropy: _explain_cross_entropy,
@@ -1043,3 +1119,5 @@ _EXPLAINERS: dict[Callable[..., Any], Callable[..., tuple[str, str]]] = {
     proximal_distillation_loss: _explainer("proximal_distillation"),
     linear_cross_entropy: _explain_linear,
 }
+
+from ._torch_checks import check_gradient, check_loss  # noqa: E402

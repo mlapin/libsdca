@@ -1,7 +1,7 @@
 # libsdca for Python
 
-[All guides](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/README.md) ·
-[Shared API reference](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md)
+[All guides](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/README.md) ·
+[Shared API reference](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md)
 
 An accurate and fast implementation of classification losses: cross-entropy, multiclass and
 multilabel SVM hinges, top-*k* losses and knowledge distillation, as PyTorch and JAX loss
@@ -28,8 +28,8 @@ pip install 'libsdca[jax-cuda]'  # JAX CUDA losses (Linux, NVIDIA driver 580+)
 | Train a scikit-learn classifier | `libsdca.sklearn.SDCAClassifier` |
 | Train with full control (warm starts, label sets, target probabilities, history) | `libsdca.fit` → `Model` |
 | Evaluate losses and gradients on NumPy arrays | `libsdca.loss_and_grad` |
-| PyTorch neural-network loss layers | `libsdca.torch.CrossEntropyLoss`, `TopKCrossEntropyLoss`, ... ([TORCH.md](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/TORCH.md)) |
-| JAX loss functions (`jit`, `grad`, `vmap`) | `libsdca.jax.cross_entropy`, `topk_hinge_loss`, ... ([JAX.md](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/JAX.md)) |
+| PyTorch neural-network loss layers | `libsdca.torch.CrossEntropyLoss`, `TopKCrossEntropyLoss`, ... ([TORCH.md](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/TORCH.md)) |
+| JAX loss functions (`jit`, `grad`, `vmap`) | `libsdca.jax.cross_entropy`, `topk_hinge_loss`, ... ([JAX.md](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/JAX.md)) |
 | Single SDCA dual block update | `libsdca.coordinate_update` |
 
 ## Quick start
@@ -47,7 +47,7 @@ print(model.status, model.predict(X))
 Only `model.status == "solved"` guarantees the requested duality gap.
 
 The PyTorch losses replace `torch.nn.CrossEntropyLoss` and add the other losses
-([TORCH.md](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/TORCH.md)):
+([TORCH.md](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/TORCH.md)):
 
 ```python
 import torch
@@ -145,7 +145,7 @@ predicted = model.predict(X)
 `0.5 * ||W - W0||² + C * Σᵢ loss(W Xᵢ, yᵢ)` with no implicit intercept.
 `C = 1 / (λn)` gives the averaged objective. Choose a training loss from
 `libsdca.OBJECTIVES`; shared defaults are in
-[solver options](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#options).
+[solver options](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#options).
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -153,7 +153,7 @@ predicted = model.predict(X)
 | `y` | — | The loss's targets, or `libsdca.Probabilities(P)` for `CrossEntropy()` (distillation) |
 | `C` | `1.0` | Loss weight (positive) |
 | `tol`, `max_epoch`, `eval_epoch` | `1e-3`, `1000`, `10` | Relative duality-gap target, epoch limit, and evaluation period (`0`: only at the end) |
-| `shrinking` | `"auto"` | Active-set shrinking and gap-safe screening of the hinges ([API.md](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#shrinking)) |
+| `shrinking` | `"auto"` | Active-set shrinking and gap-safe screening of the hinges ([API.md](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#shrinking)) |
 | `seed` | `0` | The order of the examples in the epochs |
 | `center`, `initial_dual` | `None`, `None` | Regularizer center `W0` `(m, d)`, and warm-start duals `(n, m)` (checked by the library, which builds `W` from them) |
 | `precision`, `num_threads` | `None`, `None` | Working precision (below) and threads of the evaluations |
@@ -163,7 +163,7 @@ predicted = model.predict(X)
 | Field / method | Meaning |
 | --- | --- |
 | `loss`, `C`, `num_classes`, `kernel` | Configuration used by the fit |
-| `weights`, `dual` | `(m, d)` weights, one row per class (`None` for kernels), `(n, m)` duals; C-contiguous, written by the native library in place ([layouts](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#array-layouts)) |
+| `weights`, `dual` | `(m, d)` weights, one row per class (`None` for kernels), `(n, m)` duals; C-contiguous, written by the native library in place ([layouts](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#array-layouts)) |
 | `status`, `epochs` | Stop reason and completed passes; only `"solved"` guarantees the gap |
 | `history` | Arrays indexed by the `libsdca.HISTORY` keys; `accuracy` is rank loss for multilabel fits |
 | `decision_function`, `predict`, `score` | Scores, labels, and top-1 accuracy (top class in the target set for multilabel fits) |
@@ -181,9 +181,9 @@ values, gradients = libsdca.loss_and_grad(student, teacher, libsdca.Distillation
   losses `(n,)` (`float64`) and gradients `(n, m)` (the storage dtype) of any loss of
   `libsdca.LOSSES`. `weight`, `label_smoothing` and `ignore_index` are PyTorch's
   `cross_entropy` options, for the losses that take them
-  ([options](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#loss-evaluation-options));
+  ([options](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#loss-evaluation-options));
   `ignore_index` has no default (PyTorch's `cross_entropy` takes `-100`). A logit of `-inf` masks its class for every
-  loss ([masked classes](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#masked-classes)).
+  loss ([masked classes](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#masked-classes)).
   A label out of range raises `ValueError` (`Target 7 is out of bounds.`, as in PyTorch).
   Rows it cannot compute (`NaN` or `+inf` logits, invalid masked rows) are `NaN`, with one
   `InvalidRowsWarning` per call; `check_rows=True` raises `ValueError` instead. A batch of
@@ -194,8 +194,8 @@ values, gradients = libsdca.loss_and_grad(student, teacher, libsdca.Distillation
 
 Row loops parallelize across `num_threads` threads (`None` uses `SDCA_NUM_THREADS` or all
 available CPUs; `1` runs serially) with bitwise-identical results
-([threads](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#threads),
-[environment variables](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#environment-variables)).
+([threads](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#threads),
+[environment variables](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#environment-variables)).
 
 Wrong types raise `TypeError` (a sparse matrix too: pass `X.toarray()`), invalid values
 `ValueError`, and failed native computations `RuntimeError`. PyTorch tensors on CUDA or
@@ -217,7 +217,7 @@ Outputs (`weights`, `dual`, `gradients`) keep the storage dtype; loss values are
 For `float32` inputs, `precision="float64"` keeps the solver iterate in `double` for tighter
 convergence, at the cost of `8(d + n)m` extra bytes and slower fits. Both modes check the
 returned model's duality gap in `double`
-([support matrix](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#precision)).
+([support matrix](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#precision)).
 
 ```python
 X32 = X.astype(np.float32)
@@ -231,6 +231,6 @@ exact = libsdca.fit(X32, y_int, precision="float64")   # float32 arrays, double 
 pip install .            # links a system CBLAS if one is found, else the built-in products
 ```
 
-See [DEPENDENCIES.md](https://github.com/mlapin/libsdca/blob/v0.4.0/DEPENDENCIES.md) for
+See [DEPENDENCIES.md](https://github.com/mlapin/libsdca/blob/v0.4.1/DEPENDENCIES.md) for
 `SDCA_BLAS_BACKEND` options (`AUTO`, `EXTERNAL`, `BUILTIN`). A build that finds no BLAS uses
-the built-in products, and `fit` warns once (`RuntimeWarning`; [API.md](https://github.com/mlapin/libsdca/blob/v0.4.0/docs/API.md#blas)).
+the built-in products, and `fit` warns once (`RuntimeWarning`; [API.md](https://github.com/mlapin/libsdca/blob/v0.4.1/docs/API.md#blas)).

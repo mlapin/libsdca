@@ -173,7 +173,7 @@ class Call(NamedTuple):
         at k = 1 the top-k losses take the dedicated kernels (kernel_kind)."""
         ignore = self.ignore_index is not None
         return Rows(
-            kernel_kind(self.kind, self.k),
+            kernel_kind(KINDS[self.name], self.k),
             self.k,
             self.gamma,
             self.temperature,
@@ -211,9 +211,15 @@ def check_classes(k: int, classes: int) -> None:
         raise ValueError(f"k must be in [1, classes - 1] = [1, {classes - 1}], got {k}")
 
 
+def _finite(value: float) -> bool:
+    """math.isfinite through comparisons, which torch.compile can trace on a symbolic float
+    (Dynamo rejects math.isfinite of one, e.g. under dynamic=True)."""
+    return -math.inf < value < math.inf
+
+
 def check_gamma(gamma: object) -> float:
     value = check_real(gamma, "gamma")
-    if not (math.isfinite(value) and value >= 0):
+    if not (_finite(value) and value >= 0):
         raise ValueError(f"gamma must be finite and nonnegative, got {gamma}")
     return value
 
@@ -221,7 +227,7 @@ def check_gamma(gamma: object) -> float:
 def check_positive(value: object, name: str) -> float:
     """A proximal step (gamma) or a temperature: finite and positive."""
     out = check_real(value, name)
-    if not (math.isfinite(out) and out > 0):
+    if not (_finite(out) and out > 0):
         raise ValueError(f"{name} must be finite and positive, got {value}")
     return out
 

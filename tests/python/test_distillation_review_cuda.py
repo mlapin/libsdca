@@ -313,3 +313,60 @@ def test_far_tails_within_the_bound(case: int) -> None:
         size = lead * abs(ref.gradient[0]) + (c - lead) * abs(ref.gradient[1])
         total = math.fsum(g.tolist())
         assert abs(total) <= budget * size + c * floor, total
+
+
+@cuda
+def test_short_bfloat_joint_unit_temperature() -> None:
+    """Exercise ordinary and rescued rows together across tile and rescue boundaries."""
+    classes = 10
+    rng = torch.Generator().manual_seed(187)
+    z = torch.randn((16385, classes), generator=rng).to(torch.bfloat16)
+    t = torch.randn(z.shape, generator=rng).to(torch.bfloat16)
+    t[0] = z[0]
+    z[127, 0] = t[127, 0] = -torch.inf
+    t[128, -1] = -torch.inf
+    z[1023].fill_(-90)
+    t[1023].fill_(-96)
+    z[1023, 0] = t[1023, 0] = 0
+    z[1024].zero_()
+    t[1024].zero_()
+    z[1024, 0] = 1
+    t[1024, 1] = 1
+    z[1025].zero_()
+    t[1025].zero_()
+    t[1025, 0] = 2.0**-20
+
+    value, grad = _jax_grad(z, t, 1.0)
+    reference_value, reference_grad = _reference(z, t, 1.0)
+    # Subtracting two rounded unit probabilities loses the peaked row's dominant derivative.
+    tail_s = math.exp(-90)
+    tail_t = math.exp(-96)
+    reference_grad[0].zero_()
+    reference_grad[1024, 2:].zero_()
+    reference_grad[1023, 0] = (
+        (classes - 1)
+        * (tail_t - tail_s)
+        / ((1 + (classes - 1) * tail_s) * (1 + (classes - 1) * tail_t))
+    )
+    assert value == pytest.approx(float(reference_value.sum()), rel=2e-7)
+    np.testing.assert_array_equal(grad[0], 0.0)
+    np.testing.assert_array_equal(grad[1024, 2:], 0.0)
+    rounded = reference_grad.to(torch.bfloat16).float().numpy()
+    np.testing.assert_allclose(grad, rounded, rtol=2.0**-7, atol=2.0**-133)
+    np.testing.assert_array_equal(grad[1023], rounded[1023])
+
+
+@cuda
+def test_short_bfloat_joint_nonfinite_rows() -> None:
+    z = torch.zeros((16385, 10), dtype=torch.bfloat16)
+    t = torch.ones_like(z)
+    z[0, 3] = -torch.inf
+    value, grad = _jax_grad(z, t, 1.0)
+    assert value == math.inf
+    assert grad[0, 3] == float(torch.tensor(-0.1, dtype=torch.bfloat16))
+    for r, v in ((1, math.nan), (2, math.inf)):
+        z[r, 2] = v
+    t[3] = -torch.inf
+    value, grad = _jax_grad(z, t, 1.0)
+    assert math.isnan(value)
+    assert np.isnan(grad[1:4]).all()

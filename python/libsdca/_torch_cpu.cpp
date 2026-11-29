@@ -27,6 +27,9 @@
 #include "_torch_cuda_plan.h"
 #include "sdca/utility/row_reduction.h"
 
+#define SDCA_EACH_ISA "sdca/loss/log_softmax.h"
+#include "sdca/core/each_isa.h"
+
 namespace {
 
 using libsdca_frontend::Batch;
@@ -681,6 +684,83 @@ std::pair<at::Tensor, std::vector<int64_t>> teacher_backward(const at::Tensor& z
   return {grad, rows};
 }
 
+struct LogSoftmaxKernels {
+  decltype(&sdca::native::loss::log_softmax::forward) forward;
+  decltype(&sdca::native::loss::log_softmax::backward) backward;
+};
+
+LogSoftmaxKernels log_softmax_kernels() {
+#if defined(__x86_64__)
+  switch (sdca::kernel::isa()) {
+    case 4:
+      return {sdca::isa_avx512::loss::log_softmax::forward,
+              sdca::isa_avx512::loss::log_softmax::backward};
+    case 3:
+      return {sdca::isa_avx2::loss::log_softmax::forward,
+              sdca::isa_avx2::loss::log_softmax::backward};
+    default:
+      return {sdca::isa_scalar::loss::log_softmax::forward,
+              sdca::isa_scalar::loss::log_softmax::backward};
+  }
+#else
+  return {sdca::native::loss::log_softmax::forward, sdca::native::loss::log_softmax::backward};
+#endif
+}
+
+void check_log_softmax(const at::Tensor& x) {
+  TORCH_CHECK(x.is_cpu() && x.dim() == 2 && x.is_contiguous() && !x.is_neg() && x.size(1) > 0 &&
+                  x.scalar_type() == at::kBFloat16,
+              "invalid log_softmax row tensor");
+}
+
+std::tuple<at::Tensor, at::Tensor, at::Tensor> log_softmax_forward(const at::Tensor& x) {
+  check_log_softmax(x);
+  const auto n = x.size(0), c = x.size(1);
+  auto y = at::empty_like(x);
+  auto i = at::empty({n, 1}, x.options().dtype(at::kLong));
+  auto s = at::empty({n, 1}, x.options().dtype(at::kFloat));
+  const auto* src = data<sdca::bfloat16>(x);
+  auto* out = static_cast<sdca::bfloat16*>(y.mutable_data_ptr());
+  auto* index = i.mutable_data_ptr<int64_t>();
+  auto* tail = s.mutable_data_ptr<float>();
+  const auto forward = log_softmax_kernels().forward;
+  sdca::detail::parallel_rows(n, c, at::in_parallel_region() ? 1 : at::get_num_threads(),
+                              [&](int64_t first, int64_t last) {
+                                const sdca::detail::subnormal_environment subnormals;
+                                for (auto r = first; r < last; ++r)
+                                  forward(src + r * c, c, out + r * c, index[r], tail[r]);
+                              });
+  return {y, i, s};
+}
+
+at::Tensor log_softmax_backward(const at::Tensor& x, const at::Tensor& i, const at::Tensor& s,
+                                const at::Tensor& g) {
+  check_log_softmax(x);
+  check_log_softmax(g);
+  const auto n = x.size(0), c = x.size(1);
+  TORCH_CHECK(x.sizes() == g.sizes() && i.is_cpu() && s.is_cpu() && i.is_contiguous() &&
+                  s.is_contiguous() && i.scalar_type() == at::kLong &&
+                  s.scalar_type() == at::kFloat && i.sizes() == at::IntArrayRef({n, 1}) &&
+                  s.sizes() == i.sizes(),
+              "invalid log_softmax VJP");
+  const auto* src = data<sdca::bfloat16>(x);
+  const auto* up = data<sdca::bfloat16>(g);
+  const auto* index = data<int64_t>(i);
+  const auto* tail = data<float>(s);
+  auto dx = at::empty_like(x);
+  auto* out = static_cast<sdca::bfloat16*>(dx.mutable_data_ptr());
+  const auto backward = log_softmax_kernels().backward;
+  for (int64_t r = 0; r < n; ++r)
+    TORCH_CHECK(index[r] >= 0 && index[r] < c, "invalid log_softmax winner");
+  sdca::detail::parallel_rows(
+      n, c, at::in_parallel_region() ? 1 : at::get_num_threads(), [&](int64_t first, int64_t last) {
+        const sdca::detail::subnormal_environment subnormals;
+        for (auto r = first; r < last; ++r)
+          backward(src + r * c, up + r * c, c, index[r], tail[r], out + r * c);
+      });
+  return dx;
+}
+
 // Keep only validated CPU metadata for a particular loss. An undefined result returns a
 // different geometry or differentiable target to the Python frontend for validation.
 pybind11::cpp_function bind_matrix(int64_t kind, int64_t k, double gamma, double temperature,
@@ -724,5 +804,7 @@ PYBIND11_MODULE(_torch_cpu, m) {
   m.def("apply", &apply);
   m.def("bind_matrix", &bind_matrix);
   m.def("teacher_backward", &teacher_backward);
+  m.def("log_softmax_forward", &log_softmax_forward);
+  m.def("log_softmax_backward", &log_softmax_backward);
   m.def("kinds", &libsdca_frontend::kinds);
 }
