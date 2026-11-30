@@ -36,7 +36,7 @@ Verdicts of a point (conformance/contract.py, properties.py): nan_loss (the loss
 bound (a value or gradient entry outside contract.py's bound against the mpmath reference of
 conformance/references.py), row_sum (properties.zero_sum_bound), error (the call raised; a
 NotImplementedError is recorded as unsupported, not as a failure). Each failure is matched
-against the documented limits of docs/API.md (LIMITS below); a failure that matches none is
+against the documented limits of docs/notes/limits.md (LIMITS below); a failure that matches none is
 NEW.
 """
 
@@ -1355,7 +1355,7 @@ def _composed(ctx: Context, f: Failure) -> bool:
 @dataclasses.dataclass(frozen=True)
 class Limit:
     key: str
-    docs: str  # the docs/API.md Known limits entry
+    docs: str  # the docs/notes/limits.md entry
     applies: Callable[[Context, Failure], bool]
 
 
@@ -2041,7 +2041,7 @@ def _limits_seen(failing: Sequence[dict]) -> list[str]:
         "",
         "## Documented limits",
         "",
-        "| limit | docs/API.md, Known limits | series |",
+        "| limit | docs/notes/limits.md | series |",
         "| --- | --- | --- |",
     ]
     out += [f"| {k} | {DOCS[k]} | {seen.get(k, 0)} |" for k in DOCS]

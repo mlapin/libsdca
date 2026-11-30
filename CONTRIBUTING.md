@@ -80,7 +80,7 @@ cargo test --manifest-path rust/Cargo.toml
 | `clang-format`, `clang-tidy` (v18) | `.clang-format` (Google style, C++11, 100 columns) and `.clang-tidy`, warnings as errors |
 | `ruff`, `basedpyright` | `pyproject.toml`: `E`, `F`, `I`, `B`, `UP`, `C90`; standard mode, warnings as errors |
 | `lizard` | Cyclomatic complexity $\le 20$, length $\le 100$ lines (`tools/complexity_baseline.txt` may only shrink) |
-| `gcovr`, `coverage.py` | $\ge 90\%$ line coverage of `include/sdca`, `src/c_api.cpp` and `python/libsdca` |
+| `gcovr`, `coverage.py` | At least 90% line coverage of `include/sdca`, `src/c_api.cpp` and `python/libsdca` |
 | `rustfmt`, `clippy` | `-D warnings`, all public items documented |
 | C++ compilers | `-pedantic -Werror -W -Wall -Wextra` under GCC and Clang |
 
@@ -112,25 +112,43 @@ cargo test --manifest-path rust/Cargo.toml
   tensors across devices implicitly.
 - **Rust:** No `unsafe` outside FFI calls, each with a `// SAFETY:` comment.
 - **Names:** A new objective, option or status uses the same name in every interface
-  ([docs/API.md](docs/API.md)), pinned by `tests/python/test_api_contracts.py` and
+  ([names](docs/reference/names.md)), pinned by `tests/python/test_api_contracts.py` and
   `rust/tests/api.rs`.
 - **Numerical changes:** Every fix comes with a regression test against an independent
   analytic, `mpmath` or KKT reference. Do not loosen a tolerance to make a test pass.
 
 ## Documentation
 
-Keep API guides in `docs/`.
+The documentation lives in `docs/`, and [docs/README.md](docs/README.md) is its index.
 
-- **Structure:** The guides are a reference manual: installation, a runnable quick start,
-  signatures, option tables, task examples, precision and errors. Keep language-specific
-  sections such as C layouts and PyTorch transforms. Benchmarks belong to the technical
-  report and `benchmarks/README.md`; test commands belong here.
-- **Shared contract:** Link to `docs/API.md` for shared definitions and defaults instead of
-  repeating the contract.
-- **Style:** Use short paragraphs and tables for options and results; put longer derivations
-  after the usage examples.
-- **Benchmarks:** Benchmark tables must identify hardware and timing boundaries and include
-  slower cases. Do not attribute one binding's timings to another.
+| Location | Contents |
+| --- | --- |
+| `docs/TORCH.md`, `docs/JAX.md`, `docs/PYTHON.md`, `docs/RUST.md`, `docs/CPP.md`, `docs/C.md` | One guide per interface: installation, a runnable quick start, and the API of that interface |
+| `docs/torch/`, `docs/jax/`, `docs/python/`, `docs/cpp/`, `docs/c/` | The pages of each guide, one topic per page. The Rust guide is a single page, because the crate compiles its examples as doctests. |
+| `docs/reference/` | Definitions shared by every interface: losses, targets, names, solver, projections, errors, environment variables |
+| `docs/notes/` | Behavior shared by every interface: precision, masked classes, known limits, threads, BLAS |
+| `docs/API.md` | The index of the shared pages. Code comments and messages refer to its section names |
+
+- **One topic per page:** a page answers one kind of question (how do I use it, what are the
+  parameters, how does it work, what are the tradeoffs). When a page grows a second topic,
+  split it and add the new page to `docs/README.md` and to the guide's table.
+- **Page format:** a sub-page starts with a breadcrumb and a title. A function has its full
+  signature, a few plain sentences, and a table of its parameters with defaults.
+- **Style:** write full, simple sentences for a reader who is new to the library. Put
+  options, values and numbers into tables instead of running text. Leave out details that
+  few readers need and that the code states.
+- **Notation:** use the symbols of
+  [docs/reference/losses.md](docs/reference/losses.md#notation), and say "example" for one
+  sample of a batch.
+- **Framing:** the losses are drop-ins that a user can try next to the framework's own. Do
+  not write that they replace a PyTorch, JAX, optax or scikit-learn function.
+- **Shared pages:** link to `docs/reference/` and `docs/notes/` for shared definitions and
+  defaults instead of repeating them.
+- **Benchmarks** belong to the technical report and `benchmarks/README.md`. Link to the
+  report as a whole. Benchmark tables must identify hardware and timing boundaries and
+  include slower cases.
+- **Known limits:** `docs/notes/limits.md` is a contract. Tests and code comments refer to
+  its entries by name, so keep the names when you edit it.
 - **Checks:** `python tools/check_docs.py` checks every link in the tracked Markdown: the
   file (with its exact case), the heading anchor and links to this repository on GitHub. It
   also rejects unsupported math commands; `tools/quality.py` runs it in CI. Use

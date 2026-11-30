@@ -2,8 +2,8 @@
 topk_cross_entropy, the hinges, the multilabel losses, proximal_cross_entropy, the
 distillation losses and linear_cross_entropy), and accurate drop-ins of
 torch.nn.functional.log_softmax and softmax (and their modules; _torch_softmax);
-check_gradient and check_loss (_torch_checks) compare a loss's gradient with an accurate
-reference and with the invariants of its kind.
+check_cross_entropy_gradient (_torch_checks) compares the gradient of a cross-entropy loss
+with an accurate reference, and check_loss a loss's gradient with the invariants of its kind.
 
 backend="auto" (and its synonym "kernel") runs libsdca's kernels: the CPU kernels built on
 first use (_torch_cpu.cpp; without them the same kernels of the native library,
@@ -12,7 +12,7 @@ libsdca::loss operator (_torch_ops), or raises NotImplementedError naming
 backend="composed", which runs the composed tensor operations (_composed) on any device.
 Invalid rows (NaN or +inf logits, invalid class weights, rows of -inf
 only) give NaN losses and gradients, without an error or a host synchronization; a masked
-label or positive class gives +inf (docs/API.md, Masked classes).
+label or positive class gives +inf (docs/notes/masked-classes.md).
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ __all__ = [
     "Softmax",
     "TopKCrossEntropyLoss",
     "TopKHingeLoss",
-    "check_gradient",
+    "check_cross_entropy_gradient",
     "check_loss",
     "cross_entropy",
     "distillation_loss",
@@ -786,7 +786,7 @@ def distillation_loss(
         TypeError: For arguments of the wrong type.
         ValueError: For invalid shapes or options. A logit of -inf masks a class where the
             teacher's is -inf too; -inf in the teacher alone is teacher probability zero,
-            in the student alone the loss +inf (docs/API.md, Masked classes); invalid rows
+            in the student alone the loss +inf (docs/notes/masked-classes.md); invalid rows
             give NaN.
     """
     call = _bind(
@@ -858,7 +858,7 @@ _SINGLE_LABEL_DOC = """
         reuse_logits: Whether the kernels' backward writes the gradient over logits computed
             by the autograd graph (never a leaf) where nothing else references them. Where
             something does, it allocates a new gradient and warns once per process. Inside
-            torch.compile, Inductor decides (docs/TORCH.md, Memory). False never reuses them
+            torch.compile, Inductor decides (docs/torch/memory.md). False never reuses them
             and never warns.
 
     Returns:
@@ -1120,4 +1120,4 @@ _EXPLAINERS: dict[Callable[..., Any], Callable[..., tuple[str, str]]] = {
     linear_cross_entropy: _explain_linear,
 }
 
-from ._torch_checks import check_gradient, check_loss  # noqa: E402
+from ._torch_checks import check_cross_entropy_gradient, check_loss  # noqa: E402

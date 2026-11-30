@@ -53,7 +53,7 @@ class SDCAClassifier(ClassifierMixin, BaseEstimator):
             "multiclass_hinge" or "topk_hinge".
         C: Loss weight, finite and positive.
         k: The top-k parameter of the top-k losses, an integer in [1, n_classes - 1]; None
-            for the other losses (giving it to one of them raises ValueError).
+            for the other losses (giving it to one of them raises TypeError).
         variant: The variant of topk_hinge, "alpha" or "beta" (None: "beta"); None for the
             other losses.
         gamma: The smoothing of the hinges, finite and >= 0 (None: 0, nonsmooth); None for

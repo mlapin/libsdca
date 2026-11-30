@@ -2,15 +2,16 @@
 
 Two functions of `libsdca.torch` check the gradient that a loss returns for your logits:
 
-- `check_gradient(logits, target, loss)` compares the gradient of your loss on a batch of
-  your run with an accurate reference, and counts the entries the loss rounds to zero by the
-  margin of each row's label.
-- `check_loss(loss)` runs a loss on canonical inputs and checks the invariants that every
-  correct cross-entropy gradient satisfies: rows that sum to zero, the label's entry of
-  confident rows, shifts, extreme logits and rows with one finite class.
+- `check_cross_entropy_gradient(logits, target, loss)` compares the gradient of your
+  cross-entropy loss on a batch of your run with an accurate reference. It counts the
+  entries that the loss rounds to zero, grouped by how confident each example is.
+- `check_loss(loss)` runs any loss on a fixed set of inputs and checks the properties that
+  every correct cross-entropy gradient has. For example, the gradient entries of an example
+  sum to zero, and the entry of the label is not zero for a confident example.
 
-Both run on the CPU and on CUDA, for every floating-point dtype. The
-[reference](../../../docs/TORCH.md#gradient-checks) lists their arguments and report fields.
+Both run on the CPU and on CUDA, for every floating-point dtype.
+[Gradient checks](../../../docs/torch/gradient-checks.md) explains how they work and lists
+their parameters and report fields.
 
 ```bash
 pip install 'libsdca[torch]'
@@ -20,78 +21,70 @@ python examples/python/gradient_checks/check_custom_loss.py
 
 | Script | Shows |
 | --- | --- |
-| [check_training_run.py](check_training_run.py) | `check_gradient` every 100 steps of a classifier trained with `torch.nn.CrossEntropyLoss`, then with `libsdca.torch.CrossEntropyLoss`, and the full report of the last batch |
+| [check_training_run.py](check_training_run.py) | `check_cross_entropy_gradient` every 100 steps of a classifier trained with `torch.nn.CrossEntropyLoss`, then with `libsdca.torch.CrossEntropyLoss`, and the full report of the last batch |
 | [check_custom_loss.py](check_custom_loss.py) | `check_loss` on four hand-written cross-entropies, `F.cross_entropy`, libsdca's loss and its compiled form, the full table of one loss, and `strict=True` for a test suite |
 
 ## Check a training run
 
-Call `check_gradient` on the logits and labels of one batch, with the loss of your run.
-It differentiates a private copy of the logits, so it writes nothing to the logits, their
-`.grad` or the model, and it works under `torch.no_grad()`:
+Call `check_cross_entropy_gradient` on the logits and labels of one batch, with the loss of
+your run. It differentiates its own copy of the logits. It writes nothing to the logits,
+their `.grad` or the model, and it works under `torch.no_grad()`:
 
 ```python
-from libsdca.torch import check_gradient
+from libsdca.torch import check_cross_entropy_gradient
 
 for step, (x, y) in enumerate(loader):
     logits = model(x)
     loss = criterion(logits, y)
     if step % 1000 == 0:
-        report = check_gradient(logits, y, criterion)
+        report = check_cross_entropy_gradient(logits, y, criterion)
         print(step, report.lost, report.max_ulps)  # print(report) for the full table
     loss.backward()
     optimizer.step()
     optimizer.zero_grad()
 ```
 
-- **Mixed precision.** Under autocast, call `check_gradient` inside the same autocast block
-  as the loss. The check calls your loss again, and autocast changes how it runs: from bf16
-  logits, it computes `F.cross_entropy` in fp32. Called after the block, the check would test
-  a different computation (on the rows `[0, -8]`, `[0, -10]` and `[0, -18]` in bf16, one lost
-  entry inside autocast and three outside):
+- **Mixed precision.** Under autocast, call the check inside the same autocast block as the
+  loss. The check calls your loss again, and autocast changes how the loss runs: from
+  `bfloat16` logits, it computes `F.cross_entropy` in `float32`. Called after the block, the
+  check would test a different computation:
 
   ```python
   with torch.autocast("cuda", dtype=torch.bfloat16):
       logits = model(x)
       loss = criterion(logits, y)
       if step % 1000 == 0:
-          report = check_gradient(logits, y, criterion)
+          report = check_cross_entropy_gradient(logits, y, criterion)
   ```
 
-- **What to pass.** The logits exactly as your loss receives them, in their dtype (bf16
-  under autocast, for example), with classes on dimension 1 as for `F.cross_entropy`. For the
-  `(batch, time, vocabulary)` logits of a language model, pass `logits.flatten(0, 1)` and
-  `y.flatten()`, or the logits with classes moved to dimension 1. If your loss uses `weight`,
-  `ignore_index`, `label_smoothing` or a `reduction` other than the mean, pass the same
-  values to `check_gradient`, so that the reference computes the same loss.
-- **How often.** A check costs one forward and backward of your loss and of the reference,
-  plus a copy of the logits and two gradients of their size. Every few hundred or thousand
-  steps is enough to follow a run; the counts change as the rows become confident.
+- **What to pass.** Pass the logits exactly as your loss receives them, in their dtype,
+  with classes on dimension 1 as for `F.cross_entropy`. A language model has logits of
+  shape `(batch, time, vocabulary)`: pass `logits.flatten(0, 1)` and `y.flatten()`. If your
+  loss uses `weight`, `ignore_index`, `label_smoothing` or a `reduction` other than the
+  mean, pass the same values to the check, so that the reference computes the same loss.
+- **How often.** A check costs one forward and backward pass of your loss and of the
+  reference. It also needs a copy of the logits and two gradients of their size. Every few
+  hundred or thousand steps is enough to follow a run. The counts change as the model
+  becomes confident.
 
 `check_training_run.py` prints one line per check. With `torch.nn.CrossEntropyLoss`, lost
-entries appear once rows reach a margin of about 16 and their number grows as training
-continues; with libsdca's loss, there are none at any step.
+entries appear once the label of an example leads by a margin of about 16, and their number
+grows as training continues. With libsdca's loss, there are none at any step.
 
 ## Read the report
 
-`print(report)` gives a summary and a table by the margin $z_y - \max_{j \ne y} z_j$ of each
-row's label:
+`print(report)` gives a summary and a table. The table groups the examples by their
+margin: the score of the label minus the largest other score.
 
-- `lost`: entries that are exactly zero where the reference is not. In the bins of large
-  margins (16 and above in fp32 with 10 classes), they are mostly the label entries of
-  confident rows: the loss returns zero for the target class, and the row's gradient no
-  longer sums to zero. This is the softmax collapse of the
-  [technical report](https://mlapin.github.io/libsdca/report/).
-- `wrong_sign` and `not_finite` should be zero. Any other value points to a defect in the
-  loss, not to rounding.
-- `max_ulps` and `beyond`: the largest error in units of the last place of the logits'
-  dtype, and the entries more than `tolerance` ulps off. In the script's run, libsdca's
-  loss stays within a few dozen ulps, while each lost entry is an error of hundreds of
-  millions of ulps in fp32.
-- `worst`: the rows with the largest errors, with their label, margin and the entry at
-  fault.
+| Field | Meaning | What to expect |
+| --- | --- | --- |
+| `lost` | Entries that are exactly zero where the reference is not | At large margins these are mostly the entries of the label. The loss returns zero for it, and the gradient of the example no longer sums to zero. The [technical report](https://mlapin.github.io/libsdca/report/) calls this the softmax collapse. |
+| `wrong_sign`, `not_finite` | Entries with the wrong sign, and `NaN` or infinite entries | Zero. Any other value points to a defect in the loss, not to rounding. |
+| `max_ulps`, `beyond` | The largest error in units of the last place (ulps) of the logits' dtype, and the number of entries that are more than `tolerance` ulps off | A lost entry is a very large error in ulps. |
+| `worst` | The examples with the largest errors, with their label, margin and the entry at fault | |
 
-To keep those entries, replace the loss with `libsdca.torch.CrossEntropyLoss`, which takes
-the arguments of `torch.nn.CrossEntropyLoss`, and run the check again.
+To keep those entries, try `libsdca.torch.CrossEntropyLoss` in place of the loss. It takes
+the arguments of `torch.nn.CrossEntropyLoss`. Then run the check again.
 
 ## Check a loss before training with it
 
@@ -106,25 +99,31 @@ check_loss(my_loss, strict=True)            # AssertionError listing the failure
 check_loss(my_loss, device="cuda")          # the same inputs on the GPU
 ```
 
-For a compiled loss, raise `torch._dynamo.config.recompile_limit` first (to 64, say;
-`cache_size_limit` in PyTorch 2.6 and earlier): `check_loss` calls the loss on about ten
-shapes and dtypes, more recompilations than Dynamo's default limit of 8, past which the
-loss runs uncompiled.
+`loss` is any callable `loss(logits, target)` that returns a loss of any shape. The `kind`
+argument selects the properties to check:
 
-`loss` is any callable `loss(logits, target)` that returns a loss of any shape. `kind`
-selects the invariants: `"cross_entropy"` (the default), `"labels"` for other losses of
-labels such as hinges and top-*k* losses, and `"distillation"` for `loss(student, teacher)`.
+| `kind` | For |
+| --- | --- |
+| `"cross_entropy"` (default) | Cross-entropy losses |
+| `"labels"` | Other losses of labels, such as hinges and top-*k* losses |
+| `"distillation"` | Losses of the form `loss(student, teacher)` |
 
-`check_custom_loss.py` shows that the common ways to write cross-entropy by hand
-(`log(softmax(z))`, `nll_loss(log_softmax(z))`, `logsumexp(z) - z_y`) and
-`F.cross_entropy` all lose the label entry of confident rows, and that their gradient rows
-do not sum to zero. libsdca's loss passes every invariant, compiled or not. With
-`strict=True`, the check fits into a test suite: the test fails with the list of failed
-invariants.
+`check_loss` calls the loss on about ten shapes and dtypes. A compiled loss recompiles for
+each of them, which is more than Dynamo allows by default before it runs the loss
+uncompiled. Raise `torch._dynamo.config.recompile_limit` first, for example to 64
+(`cache_size_limit` in PyTorch 2.6 and earlier).
+
+`check_custom_loss.py` runs the check on the common ways to write cross-entropy by hand
+(`log(softmax(z))`, `nll_loss(log_softmax(z))`, `logsumexp(z) - z_y`) and on
+`F.cross_entropy`. All of them lose the entry of the label for confident examples, and
+their gradients do not sum to zero. libsdca's loss passes every check, compiled or not.
+With `strict=True` the check fits into a test suite: the test fails with the list of failed
+properties.
 
 ## What the checks cover
 
-Both checks test the gradient that the loss returns for the logits it receives. Rounding
-before the loss, such as an output layer in bf16, and after it, such as fp16 loss scaling
-or a cast of the gradient, is outside their scope. With mixed precision, pass the logits
-in the dtype your loss receives them, and call the check in the same autocast context.
+Both checks test the gradient that the loss returns for the logits it receives. They do
+not see rounding that happens before the loss, such as an output layer in `bfloat16`, or
+after it, such as `float16` loss scaling or a cast of the gradient. With mixed precision,
+pass the logits in the dtype in which your loss receives them, and call the check in the
+same autocast context.

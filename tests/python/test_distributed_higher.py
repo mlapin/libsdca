@@ -81,8 +81,9 @@ def check_higher_derivatives():
                 (expected_hvp,) = torch.autograd.grad(expected_gradient, local, direction)
                 (gradient,) = torch.autograd.grad(actual, z, create_graph=True)
                 (hvp,) = torch.autograd.grad(gradient, z, v)
-                # The losses gather DTensor logits in full (docs/TORCH.md, Distributed training):
-                # the value is replicated, the derivatives keep the logits' placements.
+                # The losses gather DTensor logits in full (docs/torch/compilation.md,
+                # Distributed training): the value is replicated, the derivatives keep the
+                # logits' placements.
                 assert isinstance(gradient, DTensor) and isinstance(hvp, DTensor)
                 value = actual.full_tensor() if isinstance(actual, DTensor) else actual
                 torch.testing.assert_close(value, reference, rtol=1e-12, atol=1e-14)

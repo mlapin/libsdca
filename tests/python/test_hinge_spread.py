@@ -1,6 +1,6 @@
 """float64 hinge rows whose score spread exceeds DBL_MAX with the label (or every positive)
 far above the other classes: their margins of -inf (or near -DBL_MAX) contribute nothing, so
-the loss is the limit 0 with a zero gradient in every interface (docs/API.md, Known limits)."""
+the loss is the limit 0 with a zero gradient in every interface (docs/notes/limits.md)."""
 
 from typing import Any
 

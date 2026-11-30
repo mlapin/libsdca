@@ -1,7 +1,7 @@
 //! The options of a loss evaluation beside a loss's parameters.
 
 /// The options of PyTorch's `cross_entropy` for [`crate::Loss::loss_and_grad_with_options`]
-/// (docs/API.md, Options): class weights and an ignored label for the single-label losses,
+/// (docs/reference/targets.md): class weights and an ignored label for the single-label losses,
 /// label smoothing for `CrossEntropy`. A loss that does not take an option it is given is
 /// an error, as in every interface.
 ///

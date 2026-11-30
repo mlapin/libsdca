@@ -14,7 +14,7 @@ properties.py defines the properties, the inputs, the tolerances and the tests.
   properties.sweep_batches on the CPU and CUDA kernels.
 
 Profiles: conftest.py (ci by default, search, replay). XLA flushes subnormal results of its
-own operations on the CPU (docs/API.md, Known limits): the P1 bound adds C tiny_out for JAX.
+own operations on the CPU (docs/notes/limits.md): the P1 bound adds C tiny_out for JAX.
 """
 
 from __future__ import annotations

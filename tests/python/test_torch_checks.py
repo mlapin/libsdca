@@ -1,6 +1,7 @@
-"""libsdca.torch.check_gradient and check_loss: libsdca's own losses pass every invariant,
-torch.nn.functional.cross_entropy loses the target gradient of confident rows where its
-1 + tau rounds to 1, and check_gradient counts those entries on a batch of a run."""
+"""libsdca.torch.check_cross_entropy_gradient and check_loss: libsdca's own losses pass every
+invariant, torch.nn.functional.cross_entropy loses the target gradient of confident rows
+where its 1 + tau rounds to 1, and check_cross_entropy_gradient counts those entries on a
+batch of a run."""
 
 from __future__ import annotations
 
@@ -51,108 +52,112 @@ def test_ulp_distance_counts_values(dtype: torch.dtype) -> None:
     assert d[7] == 0.0 and d[8] == math.inf
 
 
-# --- check_gradient ------------------------------------------------------------------------
+# --- check_cross_entropy_gradient --------------------------------------------------------
 
 
 @pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16, torch.float16))
-def test_check_gradient_finds_lost_entries_of_pytorch(dtype: torch.dtype) -> None:
+def test_check_cross_entropy_gradient_finds_lost_entries_of_pytorch(dtype: torch.dtype) -> None:
     z, y = confident_batch(dtype)
-    report = L.check_gradient(z, y)
-    assert report.rows == 64 and report.entries == 64_000
+    report = L.check_cross_entropy_gradient(z, y)
+    assert report.examples == 64 and report.entries == 64_000
     assert report.lost > 0 and report.wrong_sign == 0 and report.not_finite == 0
     # The target entries of confident rows are lost (and, in float16, competitor entries
     # that the mean scales into the subnormal range).
     assert sum(b.lost for b in report.bins if b.low >= 8) > 0
     assert report.worst and report.worst[0].lost
     worst = report.worst[0]
-    assert worst.value == 0 and worst.reference < 0 and worst.entry == worst.target
+    assert worst.value == 0 and worst.reference < 0 and worst.entry == worst.label
     text = str(report)
-    assert "lost" in text and "worst rows" in text
+    assert "lost" in text and "worst examples" in text
 
 
 @pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16, torch.float16))
-def test_check_gradient_libsdca_keeps_entries(dtype: torch.dtype) -> None:
+def test_check_cross_entropy_gradient_libsdca_keeps_entries(dtype: torch.dtype) -> None:
     z, y = confident_batch(dtype)
-    report = L.check_gradient(z, y, L.cross_entropy)
+    report = L.check_cross_entropy_gradient(z, y, L.cross_entropy)
     assert (report.lost, report.wrong_sign, report.not_finite) == (0, 0, 0)
     # float32 work: within the documented 64 eps of the row's largest entry, here in ulps of
     # each entry; 16-bit outputs round the float32 work once.
     assert report.max_ulps <= (64 if dtype == torch.float32 else 1)
     # The reference itself: no error at all.
     exact = functools.partial(L.cross_entropy, precision="float64")
-    assert L.check_gradient(z, y, exact).max_ulps == 0
+    assert L.check_cross_entropy_gradient(z, y, exact).max_ulps == 0
 
 
-def test_check_gradient_leaves_the_logits_alone() -> None:
+def test_check_cross_entropy_gradient_leaves_the_logits_alone() -> None:
     z, y = confident_batch(torch.float32)
     z = z.requires_grad_()
     before = z.detach().clone()
     with torch.no_grad():
-        report = L.check_gradient(z, y)
-    assert z.grad is None and torch.equal(z.detach(), before) and report.rows == 64
+        report = L.check_cross_entropy_gradient(z, y)
+    assert z.grad is None and torch.equal(z.detach(), before) and report.examples == 64
     with torch.inference_mode():
         logits = before.clone()
-        assert L.check_gradient(logits, y).lost == report.lost
+        assert L.check_cross_entropy_gradient(logits, y).lost == report.lost
 
 
-def test_check_gradient_options_and_shapes() -> None:
+def test_check_cross_entropy_gradient_options_and_shapes() -> None:
     gen = torch.Generator().manual_seed(2)
     z = torch.randn(8, 5, 3, generator=gen)
     y = torch.randint(0, 5, (8, 3), generator=gen)
     y[0, 0] = 4
     w = torch.rand(5, generator=gen)
     options: dict[str, Any] = dict(weight=w, ignore_index=4, label_smoothing=0.1)
-    report = L.check_gradient(z, y, **options)
+    report = L.check_cross_entropy_gradient(z, y, **options)
     ignored = int((y == 4).sum())
-    assert report.ignored == ignored and report.rows == 24 - ignored
+    assert report.ignored == ignored and report.examples == 24 - ignored
     assert report.lost == 0 and report.max_ulps < 64
     # The same loss passed in: the options describe it for the reference.
     loss = functools.partial(F.cross_entropy, **options)
-    assert L.check_gradient(z, y, loss, **options).max_ulps == report.max_ulps
-    worst = L.check_gradient(z, y, L.cross_entropy, worst=2).worst
+    assert L.check_cross_entropy_gradient(z, y, loss, **options).max_ulps == report.max_ulps
+    worst = L.check_cross_entropy_gradient(z, y, L.cross_entropy, worst=2).worst
     assert len(worst) <= 2 and all(len(row.index) == 2 for row in worst)
     # 1-D logits, per-example losses and sums.
-    assert L.check_gradient(z[0, :, 0], y[0, 0]).rows == 1
+    assert L.check_cross_entropy_gradient(z[0, :, 0], y[0, 0]).examples == 1
     per_example = functools.partial(F.cross_entropy, reduction="none")
-    assert L.check_gradient(z[:, :, 0], y[:, 1], per_example).reduction == "none"
+    assert L.check_cross_entropy_gradient(z[:, :, 0], y[:, 1], per_example).reduction == "none"
     summed = functools.partial(F.cross_entropy, reduction="sum")
-    assert L.check_gradient(z[:, :, 0], y[:, 1], summed, reduction="sum").max_ulps < 64
+    assert (
+        L.check_cross_entropy_gradient(z[:, :, 0], y[:, 1], summed, reduction="sum").max_ulps < 64
+    )
     with pytest.warns(UserWarning, match="reduction='mean'"):
-        L.check_gradient(z[:, :, 0], y[:, 1], summed)
+        L.check_cross_entropy_gradient(z[:, :, 0], y[:, 1], summed)
 
 
-def test_check_gradient_edge_cases() -> None:
+def test_check_cross_entropy_gradient_edge_cases() -> None:
     gen = torch.Generator().manual_seed(3)
     z = torch.randn(8, 6, generator=gen)
     y = torch.randint(0, 6, (8,), generator=gen)
-    empty = L.check_gradient(z[:0], y[:0])
-    assert (empty.rows, empty.entries, empty.lost, empty.max_ulps) == (0, 0, 0, 0)
-    assert L.check_gradient(z, torch.full((8,), -100)).ignored == 8
+    empty = L.check_cross_entropy_gradient(z[:0], y[:0])
+    assert (empty.examples, empty.entries, empty.lost, empty.max_ulps) == (0, 0, 0, 0)
+    assert L.check_cross_entropy_gradient(z, torch.full((8,), -100)).ignored == 8
     # Masked classes: an exact zero in both gradients.
     masked = z.clone()
     masked[:, 1] = -math.inf
     labels = torch.where(y == 1, 0, y)
-    report = L.check_gradient(masked, labels, L.cross_entropy)
-    assert report.rows == 8 and report.lost == 0 and report.not_finite == 0
+    report = L.check_cross_entropy_gradient(masked, labels, L.cross_entropy)
+    assert report.examples == 8 and report.lost == 0 and report.not_finite == 0
     # A NaN row: left out of the counts.
     nan = z.clone()
     nan[0, 0] = math.nan
-    assert L.check_gradient(nan, y).invalid == 1
+    assert L.check_cross_entropy_gradient(nan, y).invalid == 1
     # Probability targets: the margin of the most probable class.
     p = torch.softmax(torch.randn(8, 6, generator=gen), 1)
-    report = L.check_gradient(z, p, label_smoothing=0.2)
-    assert report.rows == 8 and report.lost == 0
+    report = L.check_cross_entropy_gradient(z, p, label_smoothing=0.2)
+    assert report.examples == 8 and report.lost == 0
     with pytest.raises(TypeError):
-        L.check_gradient(y, y)
+        L.check_cross_entropy_gradient(y, y)
     with pytest.raises(ValueError):
-        L.check_gradient(z, y, reduction="max")
+        L.check_cross_entropy_gradient(z, y, reduction="max")
 
 
-def test_check_gradient_chunks_match_one_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_check_cross_entropy_gradient_chunks_match_one_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     z, y = confident_batch(torch.float32)
-    whole = L.check_gradient(z, y)
+    whole = L.check_cross_entropy_gradient(z, y)
     monkeypatch.setattr(C, "_CHUNK", 3000)  # three rows of 1000 classes per chunk
-    assert L.check_gradient(z, y) == whole
+    assert L.check_cross_entropy_gradient(z, y) == whole
 
 
 # --- check_loss ----------------------------------------------------------------------------
@@ -247,15 +252,15 @@ def test_check_loss_cuda() -> None:
 @pytest.mark.cuda
 @CUDA
 @pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16, torch.float16))
-def test_check_gradient_cuda(dtype: torch.dtype) -> None:
+def test_check_cross_entropy_gradient_cuda(dtype: torch.dtype) -> None:
     z, y = confident_batch(dtype, "cuda")
-    assert L.check_gradient(z, y).lost > 0
-    report = L.check_gradient(z, y, L.cross_entropy)
+    assert L.check_cross_entropy_gradient(z, y).lost > 0
+    report = L.check_cross_entropy_gradient(z, y, L.cross_entropy)
     assert (report.lost, report.wrong_sign, report.not_finite) == (0, 0, 0)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        cpu = L.check_gradient(z.cpu(), y.cpu(), L.cross_entropy)
-    assert report.rows == cpu.rows
+        cpu = L.check_cross_entropy_gradient(z.cpu(), y.cpu(), L.cross_entropy)
+    assert report.examples == cpu.examples
 
 
 # --- regressions ---------------------------------------------------------------------------
@@ -314,15 +319,15 @@ def _scale_in_place(z: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
     return L.cross_entropy(z, y)
 
 
-def test_check_gradient_gives_the_loss_a_private_copy() -> None:
+def test_check_cross_entropy_gradient_gives_the_loss_a_private_copy() -> None:
     z, y = confident_batch(torch.float32)
     before = z.clone()
-    clean = L.check_gradient(before.clone(), y, L.cross_entropy)
+    clean = L.check_cross_entropy_gradient(before.clone(), y, L.cross_entropy)
     # A backward that reuses its input buffer: the logits stay, the result is libsdca's.
-    assert L.check_gradient(z, y, _ReuseInput.apply) == clean
+    assert L.check_cross_entropy_gradient(z, y, _ReuseInput.apply) == clean
     assert torch.equal(z, before)
     # A loss that scales its input in place: the logits and the reference stay.
-    report = L.check_gradient(z, y, _scale_in_place, worst=64)
+    report = L.check_cross_entropy_gradient(z, y, _scale_in_place, worst=64)
     assert torch.equal(z, before)
     x = before.clone().requires_grad_()
     (r,) = torch.autograd.grad(L.cross_entropy(x, y, precision="float64"), x)
@@ -333,7 +338,9 @@ def test_check_gradient_gives_the_loss_a_private_copy() -> None:
     L.check_loss(_ReuseInput.apply, dtypes=(torch.float32,), strict=True)
 
 
-def test_check_gradient_temporaries_stay_within_the_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_check_cross_entropy_gradient_temporaries_stay_within_the_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from torch.utils._python_dispatch import TorchDispatchMode
 
     class Largest(TorchDispatchMode):
@@ -356,11 +363,11 @@ def test_check_gradient_temporaries_stay_within_the_chunk(monkeypatch: pytest.Mo
     monkeypatch.setattr(C, "_CHUNK", 3000)
     z, y = confident_batch(torch.float32)
     with Largest() as mode:
-        L.check_gradient(z, y, L.cross_entropy)
+        L.check_cross_entropy_gradient(z, y, L.cross_entropy)
     assert 0 < mode.numel <= 3000
 
 
-def test_worst_rows_rank_flagged_rows_by_their_error() -> None:
+def test_worst_examples_rank_flagged_examples_by_their_error() -> None:
     # Four rows, each with one entry lost, at 1, 2, 3 and 4 ulps (float16 subnormals).
     eta = torch.finfo(torch.float16).tiny * torch.finfo(torch.float16).eps
     r = torch.zeros(4, 3, dtype=torch.float16)

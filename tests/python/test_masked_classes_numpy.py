@@ -1,4 +1,4 @@
-"""Masked classes (scores of -inf; docs/API.md, Masked classes) in the NumPy interface beyond
+"""Masked classes (scores of -inf; docs/notes/masked-classes.md) in the NumPy interface beyond
 the rule table (test_rule_table.py runs its rows): rows independent of their neighbours, and
 temperatures near the top of the double range."""
 

@@ -1,4 +1,4 @@
-"""Row sums of cross_entropy's gradient on confident label rows (docs/API.md, Known limits, Row
+"""Row sums of cross_entropy's gradient on confident label rows (docs/notes/limits.md, Row
 sums), on the CPU and CUDA kernels: rows whose label leads by margins across the binades up
 to the subnormal range, and adversarial rows whose exponents z_j - z_y would each round by
 about half an ulp of the margin one way and the label's gap the other way. Formed as

@@ -280,10 +280,10 @@ def near_mask(cell: Cell, row: Row, ref: Reference) -> bool:
 
 
 REASONS = {
-    "jax-cpu": "JAX CPU: XLA's own operations flush subnormal results to zero (docs/API.md, "
-    "Known limits: JAX on the CPU)",
+    "jax-cpu": "JAX CPU: XLA's own operations flush subnormal results to zero "
+    "(docs/notes/limits.md: JAX on the CPU)",
     "extreme": "Rows at +-finfo.max whose spread overflows the work type: NaN, inf or a wrong "
-    "value (docs/API.md, Known limits: Extreme spreads)",
+    "value (docs/notes/limits.md: Extreme spreads)",
     "max-half": "top-k alpha at [max, max/2, -max/2, 0] returns 0 in every precision (margins "
     "1 +- max/2 cancel; exact loss 1, smooth 0.875 at gamma=0.5)",
     "1e30": "[1e30, -1e30, 0, 1] cannot separate 1e30 + 1 from 1e30 + 2 (top-k hinges at k=2 "
@@ -294,18 +294,18 @@ REASONS = {
     "below the leading logit are rounded to subnormals or zero by the proximal step",
     "subnormal-sum": "float64 multilabel_cross_entropy rows whose negatives lie beyond "
     "exp(-708): each term rounds to a subnormal before the sum, so the positives' entries err "
-    "by up to C / 2 units of the least subnormal (docs/API.md, Known limits: Subnormal results)",
+    "by up to C / 2 units of the least subnormal (docs/notes/limits.md: Representation)",
     "capped-odds": "Top-k entropy rounds its log-odds to float64 before exp: losses and "
     "gradients near exp(-700) are off by |odds| eps / 2 (up to 350 eps)",
     "spread": "Top-k cross-entropy at extreme score spreads ([0, S, -S, -S], k=2) loses "
-    "digits with the spread (docs/API.md, Known limits: Extreme spreads)",
+    "digits with the spread (docs/notes/limits.md: Extreme spreads)",
     "all-capped": "All-capped top-k cross-entropy rows spanning > 2^100 lose their smallest "
     "term ([M/4, H, M, 1, -H] returns log 5)",
     "near-distillation": "float64 distillation gradient entries where student and teacher "
     "probabilities nearly agree: within 5e-17 absolute, above the componentwise relative bound "
-    "(docs/API.md, Known limits: Cancellation)",
+    "(docs/notes/limits.md: Cancellation)",
     "near-mask": "float64 multilabel_cross_entropy gradients p - 1/|Y| that nearly cancel "
-    "(4097-class Gaussian rows): within 5e-17 absolute (docs/API.md, Known limits: "
+    "(4097-class Gaussian rows): within 5e-17 absolute (docs/notes/limits.md: "
     "Cancellation)",
     "composed": "backend='composed' computes with the framework's tensor operations, as "
     "PyTorch and JAX do: float32 multilabel gradients that nearly cancel on wide rows, results "
@@ -410,8 +410,8 @@ def slow(cell: Cell) -> bool:
 
 def nonfinite_params(framework: str) -> list[object]:
     """(backend, loss) pairs of the framework: a NaN logit makes its row NaN on every backend
-    (docs/API.md, Invalid rows). linear_cross_entropy has none: its rows share the weights,
-    so one NaN weight reaches every row."""
+    (docs/reference/errors.md, Invalid rows). linear_cross_entropy has none: its rows share the
+    weights, so one NaN weight reaches every row."""
     return [
         pytest.param(backend, loss, id=f"{loss.label}-{backend.name}")
         for loss in LOSSES

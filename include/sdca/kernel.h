@@ -47,7 +47,7 @@
 namespace sdca {
 namespace kernel {
 
-// The losses by their shared names (docs/API.md), as the C ABI's enum sdca_loss_kind.
+// The losses by their shared names (docs/reference/names.md), as the C ABI's enum sdca_loss_kind.
 enum Kind {
   cross_entropy = SDCA_LOSS_CROSS_ENTROPY,
   topk_cross_entropy = SDCA_LOSS_TOPK_CROSS_ENTROPY,

@@ -3,10 +3,8 @@
 The [technical report](https://mlapin.github.io/libsdca/report/) describes how `libsdca` was
 benchmarked and validated, and gives the results: runtime and memory against eager and
 compiled PyTorch and JAX, and the numerical accuracy of the losses. In our benchmarks,
-libsdca matches or outperforms `torch.compile` and `jax.jit` in most comparisons; the report
-lists every comparison, including those where libsdca is slower. In a network that we
-compiled together with its loss by `torch.compile` and `jax.jit`, the cross-entropy kernels
-of libsdca ran at the memory-bandwidth limit.
+libsdca matches or outperforms `torch.compile` and `jax.jit` in most comparisons. The report
+lists every comparison, including those where libsdca is slower.
 
 This directory holds the precision measurements and the test runs behind the release.
 
@@ -28,7 +26,7 @@ implementation, measured against high-precision `mpmath` references on the same 
 ## Numerical tests
 
 These runs of the test suite completed without a failure outside the
-[documented limits](../docs/API.md#known-limits):
+[documented limits](../docs/notes/limits.md):
 
 | Test | Checks | Result |
 | --- | --- | --- |

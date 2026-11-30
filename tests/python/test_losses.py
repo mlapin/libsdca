@@ -105,7 +105,7 @@ class LossTests:
         np.testing.assert_allclose(g[0, 0], -np.exp(-40) / 4, rtol=2.4e-7, atol=0)
         z = np.array([[1.0, 2.0, 3.0]])
         target = np.ones(z.shape, bool)
-        # Every class: the uniform target (docs/API.md, multilabel_cross_entropy).
+        # Every class: the uniform target (docs/reference/losses.md).
         _, g = Solver().loss_and_grad(z, target, "multilabel_cross_entropy")
         np.testing.assert_allclose(g, softmax(z, axis=1) - 1 / 3, atol=2e-16)
 

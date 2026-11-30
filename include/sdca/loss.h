@@ -1,7 +1,7 @@
 #ifndef SDCA_LOSS_H
 #define SDCA_LOSS_H
 
-// The losses of one row of scores (docs/CPP.md): loss_and_gradient of the label
+// The losses of one row of scores (docs/cpp/losses.md): loss_and_gradient of the label
 // losses and the distillation losses, on the batch driver of sdca/kernel.h.
 
 #include <cmath>

@@ -21,7 +21,7 @@ use crate::targets::{self, Targets};
 /// gamma: 0.5 }`. The native library checks the parameters where the loss is
 /// used: k in [1, num_classes - 1], gamma finite and >= 0 for the hinges and
 /// finite and > 0 for the proximal losses, temperature finite and > 0. The
-/// losses are defined in docs/API.md; [`Targets`] lists the targets each takes.
+/// losses are defined in docs/reference/losses.md; [`Targets`] lists the targets each takes.
 ///
 /// ```
 /// use libsdca::{Loss, TopKVariant};
@@ -262,7 +262,7 @@ impl Loss {
     /// loss weight C.
     ///
     /// A logit of -inf is a masked class, at the limit of the loss: the class
-    /// is removed and its gradient is +0.0 (docs/API.md, Masked classes).
+    /// is removed and its gradient is +0.0 (docs/notes/masked-classes.md).
     ///
     /// A label out of range is [`crate::Error::InvalidArgument`], as in
     /// PyTorch. An invalid row (a logit of NaN or +inf, an empty label set or

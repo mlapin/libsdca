@@ -1,6 +1,6 @@
 """The rule table: one table of rows for the tests of every interface and backend.
 
-The rule for masked classes (docs/API.md, Masked classes): a logit of -inf is the limit of
+The rule for masked classes (docs/notes/masked-classes.md): a logit of -inf is the limit of
 the loss as that logit goes to -inf.
 
 1. -inf at a class that is not a label removes the class: its gradient is +0.0 and the loss is
@@ -37,9 +37,9 @@ the loss as that logit goes to -inf.
 9. Probability targets with -inf at a class of positive target weight (label smoothing puts
    weight on every class): loss +inf, gradient -u_j there and T softmax elsewhere.
 
-Signed zeros (docs/API.md): every zero of a loss or gradient is +0.0, for either sign of the
-upstream derivative, as in PyTorch and JAX. The tests compare the exact entries of a row (its
-zeros and infinities) by bytes and the others to a tolerance (mismatches()).
+Signed zeros (docs/notes/masked-classes.md): every zero of a loss or gradient is +0.0, for either
+sign of the upstream derivative, as in PyTorch and JAX. The tests compare the exact entries of a
+row (its zeros and infinities) by bytes and the others to a tolerance (mismatches()).
 
 CASES holds the rows: every value is exact in float16 and bfloat16, so one row serves every
 dtype. expected(case) gives the float64 loss and gradient of a valid row from references on
@@ -88,7 +88,7 @@ class Case(NamedTuple):
     """One row: a loss with its parameters (k, gamma, alpha, temperature: those it takes),
     the logits, the target (a label, the sorted positive classes of a multilabel loss, or
     the teacher's logits) and the rule above that it exercises. valid: rules 1, 2, 3, 4, 6, 7, 10;
-    error: "" for an invalid row (NaN outputs; docs/API.md, Errors: the C ABI reports the
+    error: "" for an invalid row (NaN outputs; docs/reference/errors.md: the C ABI reports the
     count and the first invalid row), else the message of the argument error of the C ABI."""
 
     name: str

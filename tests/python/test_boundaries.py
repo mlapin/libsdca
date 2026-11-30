@@ -3,7 +3,7 @@ and each documented limit still fails where documented.
 
 - test_scan[<loss>]: the quick scan of one loss (every family, float64 and float32, NumPy and
   the PyTorch CPU kernels where installed, no bisection): a few seconds per loss. Every failure
-  must match a documented limit (docs/API.md, Known limits; boundaries.LIMITS_DOCUMENTED) or be
+  must match a documented limit (docs/notes/limits.md; boundaries.LIMITS_DOCUMENTED) or be
   a PENDING series, and every PENDING series that ran must still fail (a fix removes it).
 - test_scan_full[<loss>] (long): the quick scan in every format on every CPU backend.
 - test_scan_cuda[<loss>] (cuda): the quick scan on the PyTorch CUDA kernels.
@@ -30,7 +30,7 @@ FULL = (
 CUDA = (B.Backend("torch", "cuda", "kernel"),)
 ARM_MAC = sys.platform == "darwin" and platform.machine() == "arm64"
 
-# Series whose failures match no documented limit (found by the scan; docs/API.md or a fix
+# Series whose failures match no documented limit (found by the scan; docs/notes/limits.md or a fix
 # pending): (loss, mode, family, variant). A fix or a documented limit deletes its line.
 # (none: the subnormal upstream series are the documented "Gradients near the subnormal
 # range")
@@ -119,7 +119,9 @@ def test_documented_limit(
     label: str, mode: str, family: str, variant: str, param: float, key: str
 ) -> None:
     if key == "sums-near-overflow" and label.startswith("multilabel_hinge") and not ARM_MAC:
-        pytest.skip("the smoothed hinges fail near overflow on macOS arm64 only (docs/API.md)")
+        pytest.skip(
+            "the smoothed hinges fail near overflow on macOS arm64 only (docs/notes/limits.md)"
+        )
     spec, fam = B.SPEC[label], B.FAMILIES[family]
     dtype, precision = B.MODES[mode]
     point = fam.build(spec, dtype, B.P.work_dtype(dtype, precision), variant, param)

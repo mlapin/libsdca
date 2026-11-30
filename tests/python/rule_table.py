@@ -1,9 +1,10 @@
 """The rule table: one table of edge-case rows with their expected outputs, which every backend
 is tested against (test_rule_table.py).
 
-Each rule is written once, from the decided behaviour (docs/API.md: Masked classes, Errors,
-Parameter domains; the docstrings of libsdca.torch and libsdca.jax). ROWS holds the rows of a
-loss evaluation, ERRORS the calls every interface must reject with one message.
+Each rule is written once, from the decided behaviour (docs/notes/masked-classes.md,
+docs/reference/errors.md and losses.md; the docstrings of libsdca.torch and libsdca.jax). ROWS
+holds the rows of a loss evaluation, ERRORS the calls every interface must reject with one
+message.
 
 CANONICAL holds the one text of each error (PyTorch's wording where PyTorch has a message for
 the condition, else the C ABI's and Rust's).
@@ -508,7 +509,7 @@ ERRORS: tuple[Error, ...] = (
 )
 ACTIVE_ERRORS = tuple(e for e in ERRORS if not e.pending or ENABLED[e.pending])
 
-# One text per error in every interface (docs/API.md, Errors): PyTorch's wording where PyTorch
+# One text per error in every interface (docs/reference/errors.md): PyTorch's wording where PyTorch
 # has a message for the condition, else the C ABI's and Rust's. JAX says "axis" for the class
 # dimension, as its arguments do; the dtype of float labels is the one the interface sees.
 CANONICAL: dict[str, str] = {

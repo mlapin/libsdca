@@ -5,7 +5,7 @@ Scripts used in development and CI ([CONTRIBUTING.md](../CONTRIBUTING.md)):
 | File | Purpose |
 | --- | --- |
 | `quality.py` | `ruff`, `clang-format`, `basedpyright`, version checks, `lizard` and `clang-tidy` (`--fix`, `--skip-tidy`) |
-| `coverage.py` | C++ and Python line coverage with the $\ge 90\%$ floor |
+| `coverage.py` | C++ and Python line coverage with the floor of 90% |
 | `bump_version.py` | Sets `VERSION` and the copies that cannot read it |
 | `run_cpp_tests.sh` | Builds and runs the C++ and C ABI suites without CMake (`--sanitize` for ASan, UBSan, TSan) |
 | `check_extension_builds.py` | Syntax-compiles the PyTorch CPU extension (every instruction set in one unit) with each compiler |

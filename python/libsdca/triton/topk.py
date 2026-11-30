@@ -33,7 +33,7 @@ to _forward's gated general path. Their gradient takes the parallel windows.
 
 A score of -inf at a class that is not the label masks it: it is no other score and its
 gradient is +0.0; with fewer than k other scores left, short vectors hold -inf pads (the limits
-of docs/API.md). NaN, +inf and a nonfinite or out-of-range label give NaN rows.
+of docs/notes/masked-classes.md). NaN, +inf and a nonfinite or out-of-range label give NaN rows.
 """
 
 from __future__ import annotations

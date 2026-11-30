@@ -1,8 +1,8 @@
 //! The rule table (masked_cases.txt, written by tests/python/masked_cases.py;
-//! docs/API.md, Masked classes) through `Loss::loss_and_grad`, in f64 and f32.
+//! docs/notes/masked-classes.md) through `Loss::loss_and_grad`, in f64 and f32.
 //! A valid row gives its expected loss and gradient, the exact entries (zeros,
 //! +0.0, and infinities) to the byte; an invalid one is an invalid row
-//! (docs/API.md, Errors): NaN outputs and a report of both copies, and with
+//! (docs/reference/errors.md): NaN outputs and a report of both copies, and with
 //! `Settings::with_check_rows` an `Error::InvalidArgument` that names their count
 //! and the first.
 

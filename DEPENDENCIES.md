@@ -1,9 +1,10 @@
 # Dependencies and builds
 
-`libsdca` needs only a C++11 compiler (the first-use PyTorch and JAX CPU kernels, C++17). An external
-CBLAS is recommended: every build links a system one when it finds one, and otherwise uses
-the built-in products and warns ([API.md](docs/API.md#blas)). CMake 3.12+ is needed only for
-the CMake packages `libsdca::libsdca` and `libsdca::sdca_c`.
+A build of `libsdca` needs only a C++11 compiler. The PyTorch and JAX CPU kernels, which
+compile on first use, need C++17. An external CBLAS is recommended: every build links a
+system one when it finds one, and otherwise uses the built-in products and warns
+([BLAS](docs/notes/blas.md)). CMake 3.12+ is needed only for the CMake packages
+`libsdca::libsdca` and `libsdca::sdca_c`.
 
 ## Tested configurations
 
@@ -26,13 +27,13 @@ the CMake packages `libsdca::libsdca` and `libsdca::sdca_c`.
 | `jax-cuda` | `jax[cuda13]>=0.7.2`; `triton>=3.7`, `jax-triton>=0.5` (Linux, Python 3.12+) | JAX losses on CUDA |
 | `test`, `test-torch`, `test-jax` | `pytest`, `pytest-xdist`, `scipy`, `mpmath`; `hypothesis>=6.136` (`test-torch`, `test-jax`), ... | Test suites (`--group core\|torch\|jax\|all`); property tests (`test_properties_*.py`) |
 
-- **Versions:** PyTorch 2.1 wheels need `numpy<2`. The fused CUDA kernels need `triton>=3.3`,
-  which PyTorch 2.7 and later install; without it CUDA calls raise `NotImplementedError`
-  naming `backend="composed"`. `libsdca.torch.explain_backend` reports the active path.
-- **First-use builds:** The PyTorch and JAX CPU kernels compile on first use against the
-  installed framework (a C++17 compiler and Python headers; JAX against
-  `jax.ffi.include_dir()`). Without build tools, CPU calls with `backend="auto"` raise
-  `NotImplementedError` naming `backend="composed"`.
+- **Versions:** PyTorch 2.1 wheels need `numpy<2`. The CUDA kernels need `triton>=3.3`,
+  which PyTorch 2.7 and later install. Without it, CUDA calls raise `NotImplementedError`
+  that names `backend="composed"`. `libsdca.torch.explain_backend` reports the active path.
+- **First-use builds:** the PyTorch and JAX CPU kernels compile on first use against the
+  installed framework. This needs a C++17 compiler and, for PyTorch, Python headers. Without
+  them, CPU calls run the same kernels from the prebuilt library of the wheel and warn once
+  ([PyTorch](docs/torch/backends.md#build-tools), [JAX](docs/jax/backends.md#build-tools)).
 - **Licences:** `libsdca` is MIT. The Linux wheels require, and load at run time, the
   `scipy-openblas32` package (BSD-2-Clause), which ships OpenBLAS and LAPACK (BSD-3-Clause)
   and the GCC runtime libraries `libgfortran` and `libquadmath` (GPL-3.0 with the GCC Runtime
@@ -51,7 +52,7 @@ SDCA_BUILD_NATIVE=OFF python -m pip install '.[torch]'       # tensor losses onl
 
 | CMake option | Default | Description |
 | --- | --- | --- |
-| `SDCA_BLAS_BACKEND` | `AUTO` | `AUTO` (external CBLAS if found, else built-in with a warning), `BUILTIN`, or `EXTERNAL` ([API.md](docs/API.md#blas)) |
+| `SDCA_BLAS_BACKEND` | `AUTO` | `AUTO` (external CBLAS if found, else built-in with a warning), `BUILTIN`, or `EXTERNAL` ([BLAS](docs/notes/blas.md#building-from-source)) |
 | `SDCA_BLAS` | `$ENV{SDCA_BLAS}` | Linker flags of an external CBLAS, in place of the candidates of `src/native_build.txt` |
 | `SDCA_BUILD_C_API` | `OFF` | Build and install the C ABI library `libsdca::sdca_c` |
 | `BUILD_TESTING` | `OFF` | Build the bundled GoogleTest suites |
@@ -69,11 +70,11 @@ target_link_libraries(my_program PRIVATE libsdca::libsdca)
 ```
 
 Without CMake, define `BLAS_DEFAULT_LOCAL_HEADER` and link a CBLAS (such as `-lopenblas` or
-`-framework Accelerate`), or define `BLAS_BUILTIN` for the built-in products; with neither, the
-headers take the built-in products and the solver logs a warning once. The headers need no
-separate source file. Every build reads its BLAS candidates and compile flags from
-`src/native_build.txt` ([API.md](docs/API.md#blas)); Intel MKL links through `SDCA_BLAS`
-(for example `-lmkl_rt`, its 32-bit integer interface).
+`-framework Accelerate`), or define `BLAS_BUILTIN` for the built-in products. With neither,
+the headers take the built-in products and the solver logs a warning once. The headers need
+no separate source file. Every build reads its BLAS candidates and compile flags from
+`src/native_build.txt` ([BLAS](docs/notes/blas.md)). Intel MKL links through `SDCA_BLAS`,
+for example `-lmkl_rt` (its 32-bit integer interface).
 
 ## Rust
 

@@ -3,7 +3,7 @@
 References are computed at the represented 16-bit inputs: the float64 native losses
 (libsdca.loss_and_grad, within 64 float64 eps of 100-digit values) and the
 120- and 80-digit distillation references of test_distillation_references. The envelope is
-the PyTorch one of docs/API.md (Known limits): one rounding to the output dtype, plus (float32 work) 100
+the PyTorch one of docs/notes/limits.md: one rounding to the output dtype, plus (float32 work) 100
 float32 eps of max(|loss|, 1) and 2,000 float32 eps of the row's largest gradient entry,
 plus one subnormal quantum of the gradient dtype. float64 work (precision="float64") keeps
 64 float64 eps of each budget instead. float32 work sums the rows in float32: reduced values
@@ -216,7 +216,7 @@ class JaxHalfPrecisionTests:
         """A gradient below the 16-bit range survives a large cotangent: the gradient of
         scale * loss is the float32 gradient of the represented logits, rounded once.
         (Distillation is left out: its float32 gradients where student and teacher nearly
-        agree are within 64 eps of (p + q) / T and may cancel to zero, docs/API.md.)"""
+        agree are within 64 eps of (p + q) / T and may cancel to zero, docs/notes/limits.md.)"""
         z = jnp.asarray([[0.0, -20.0], [0.0, -24.0]], dtype)
         t = jnp.asarray([[0.0, -19.0], [0.0, -22.0]], dtype)
         losses = {

@@ -4,15 +4,15 @@ safe_softmax_cross_entropy and multiclass_hinge_loss, computed by libsdca.jax (j
 vmap; the kernels where libsdca.jax has them).
 
 Results have the dtype optax returns, computed in float32 work for 16-bit logits (float64 for
-float64) and rounded once. Where optax and libsdca differ (docs/JAX.md, optax losses):
+float64) and rounded once. Where optax and libsdca differ (docs/jax/optax.md):
 
-- a logit of -inf masks its class (docs/API.md, Masked classes): a class without target mass
+- a logit of -inf masks its class (docs/notes/masked-classes.md): a class without target mass
   is removed, so rows with -inf give finite values where optax's softmax_cross_entropy and
   multiclass_hinge_loss give NaN; target mass on a masked class gives +inf;
 - a class-shaped ``where`` masks classes in the same way, so a label or target mass on an
   excluded class gives +inf (optax leaves it out of the sum);
 - targets are finite and nonnegative (other rows give NaN), labels in [0, classes) (others:
-  NaN).
+  an error on the CPU, NaN on CUDA).
 """
 
 from __future__ import annotations

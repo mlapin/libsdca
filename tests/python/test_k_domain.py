@@ -1,5 +1,5 @@
 """The top-k losses check 1 <= k < classes in the NumPy API and the scikit-learn estimator,
-and the other losses take no k (docs/API.md, parameter domains)."""
+and the other losses take no k (docs/reference/losses.md, Parameters)."""
 
 import functools
 import importlib.util

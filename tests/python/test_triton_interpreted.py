@@ -168,8 +168,8 @@ def test_wide_multilabel_cancelling_positive():
     """test_cuda's wide multilabel rows (16401 classes) whose maximum is a negative class: a
     positive within 1e-7 of its target 1 / |Y| (test_multilabel_entropy_mixed_rows) or 1.6%
     to 6.4% from it (test_wide_multilabel_entropy_small_positive_residual). The float32 pass
-    is final there (64 eps of the row's largest entry, docs/API.md): each entry within 64 eps
-    of its terms |up| (p_j + t_j) (at most the largest entry), the sign of p - 1 / |Y| kept;
+    is final there (64 eps of the row's largest entry, docs/notes/limits.md): each entry within
+    64 eps of its terms |up| (p_j + t_j) (at most the largest entry), the sign of p - 1 / |Y| kept;
     a confident positive at the maximum (float64 work) within 4e-6 of itself."""
     run(
         PRELUDE

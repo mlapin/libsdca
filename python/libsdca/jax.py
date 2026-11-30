@@ -263,7 +263,7 @@ def cross_entropy(
 
     Args:
         logits: Floating-point scores with the class axis (at least two classes); a score
-            of -inf masks its class (docs/API.md, Masked classes).
+            of -inf masks its class (docs/notes/masked-classes.md).
         target: Integer class labels of logits.shape without axis (any integer dtype), or
             floating-point class probabilities of logits.shape. Boolean masks are the
             targets of multilabel_cross_entropy (TypeError here).
@@ -286,7 +286,8 @@ def cross_entropy(
 
     Raises:
         TypeError, ValueError: For invalid inputs or options. Invalid logit rows give NaN.
-        IndexError: For labels outside the classes in synchronous CPU calls.
+        IndexError: For labels outside the classes in CPU calls. XLA can report it as a
+            ValueError or a JaxRuntimeError instead.
         NotImplementedError: For backend "auto" or "kernel" where no kernel computes the call.
     """
     call = _bind(
@@ -498,7 +499,7 @@ def distillation_loss(
         teacher: Floating-point logits of the same shape; a different dtype is promoted
             with the student's. A logit of -inf in both masks the class, one in the
             teacher alone is teacher probability zero and one in the student alone gives
-            the loss +inf (docs/API.md, Masked classes).
+            the loss +inf (docs/notes/masked-classes.md).
         temperature: T, a static number, finite and positive.
         reduction: "none", "sum" or "mean".
         axis: Class axis of the logits.

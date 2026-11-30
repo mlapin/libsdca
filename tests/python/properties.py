@@ -11,14 +11,14 @@ The properties apply to the gradients of the losses with respect to the logits:
   nonzero entry fails (where every other entry underflows, the target entry is 0 too).
 - P1', no NaN: for finite logits (and -inf masks with at least one finite entry per row)
   the loss is not NaN or -inf (a masked label, or a row loss beyond the range, is +inf:
-  docs/API.md, Masked classes and Known limits) and every gradient entry is finite.
+  docs/notes/masked-classes.md and limits.md) and every gradient entry is finite.
 - P3, nonnegative loss: every loss is nonnegative by definition; a row's loss is >= minus
   a rounding allowance of the scale of its terms (nonnegative_allowance), so a finite
   negative loss with a zero-sum gradient fails.
 - P2, identical logits: distillation_loss(x, x) and proximal_distillation_loss(x, x) have an
   exactly zero gradient at every temperature. Their loss is H(p, p), the entropy, not a KL
   divergence, so it is not 0. cross_entropy(x, softmax(x)), with the softmax rounded to the
-  logits' dtype, is the documented cancellation limit (docs/API.md, Known limits: within
+  logits' dtype, is the documented cancellation limit (docs/notes/limits.md: within
   eps of the probabilities), checked with that bound (p2_floor_bound).
 
 The inputs come from one set of generators (draw_row, draw_batch) that read their choices
@@ -103,7 +103,7 @@ MAX_CLASSES = 64
 MAX_ROWS = 4
 REDUCTIONS = ("none", "none", "sum", "mean")
 
-# P1 bounds, the documented bound itself (docs/API.md, Known limits, Row sums):
+# P1 bounds, the documented bound itself (docs/notes/limits.md, Row sums):
 # |sum g| <= c (eps_out sum |g| + 2 eps_work T) + C eta_out, with 2 C eta_out on CUDA (two
 # subnormal roundings per entry) and C tiny_out more where XLA flushes subnormals; T the
 # target mass where the work rounds the targets (rounded_targets). c by device and gradient
@@ -119,7 +119,7 @@ C_SCALE = float(os.environ.get("SDCA_PROPERTY_C_SCALE", "1.0"))
 C_P2 = 4.0
 # The distillation losses (CPU kernels): C_DISTILL eps_out. Their entries (q - p) / T are each
 # formed from expm1 of the log-ratio and rounded on their own, with no entry closing the sum,
-# and docs/API.md (Known limits, Distillation) states that each row sums to zero "within a few
+# and docs/notes/limits.md (Distillation) states that each row sums to zero "within a few
 # eps of its 1-norm"; rows reach about 2 eps (float32, bfloat16 and float16 inputs; NumPy,
 # PyTorch and JAX alike).
 C_DISTILL = 4.0
@@ -570,7 +570,7 @@ def _spread_beyond(high: float, low: float, work: str) -> bool:
 def outside_documented_range(
     family: str, batch: Batch, i: int, work: str, framework: str, device: str = "cpu"
 ) -> str | None:
-    """Why row i is outside the documented range of the loss (docs/API.md, Known limits),
+    """Why row i is outside the documented range of the loss (docs/notes/limits.md),
     or None. Such rows are left out of the assertions (the strategies still generate them;
     test_documented_limits pins the limits themselves). finfo and eps are of the work dtype,
     spreads are over the finite scores:
@@ -632,7 +632,7 @@ def rounded_targets(family: str, batch: Batch, i: int, work: str) -> float:
     """The allowance of row i for targets that the work rounds (probabilities, label
     smoothing, multilabel_cross_entropy's 1 / |Y|): eps_work sum_j (u_j + T q_j) = 2 eps_work T,
     u the weighted smoothed targets and T their sum. The gradient T q - u then cancels to the
-    rounding of u (docs/API.md, Known limits, Cancellation and Tiny probability targets); 0
+    rounding of u (docs/notes/limits.md, Cancellation and Tiny probability targets); 0
     for other rows."""
     if family == "multilabel_cross_entropy":
         return 2 * LIMITS[work].eps  # the targets 1 / |Y| at the positives
@@ -657,7 +657,7 @@ def zero_sum_bound(
 ) -> tuple[float, float, float]:
     """(|exact sum|, the P1 bound, the observed c) of a gradient row in dtype out: the
     documented bound c (eps_out sum |g| + targets) + absolute (row_sum_c); flush: XLA may
-    flush subnormal entries (docs/API.md, Known limits, JAX on the CPU); targets: the
+    flush subnormal entries (docs/notes/limits.md, JAX on the CPU); targets: the
     allowance of rounded targets (rounded_targets); cuda: the CUDA kernels' constants and two
     subnormal roundings per entry; family: the loss (row_sum_c). A row with a NaN or an
     infinite entry has an infinite sum (it fails any bound)."""
@@ -673,7 +673,7 @@ def zero_sum_bound(
 
 
 def row_sum_c(out: str, cuda: bool = False, family: str = "") -> float:
-    """The documented c of the row sums (docs/API.md, Known limits, Row sums) of a loss's
+    """The documented c of the row sums (docs/notes/limits.md, Row sums) of a loss's
     gradients in dtype out, on CUDA or the CPU."""
     double = out == "float64"
     if cuda and family in SPREAD:
@@ -739,7 +739,7 @@ def check_p1(
             if total <= bound and np.count_nonzero(g) == 1:
                 # The spec's underflow rule (the target entry is 0 where every other entry
                 # underflows) holds to the absolute allowance: libsdca keeps a target entry
-                # that the output dtype represents (docs/API.md, Known limits,
+                # that the output dtype represents (docs/notes/limits.md,
                 # Representation). A lone entry beyond it fails the bound.
                 result.documented.append(f"row {i}: lone entry within the allowance")
             if total > bound:
@@ -843,7 +843,7 @@ def p2_floor(
     cross_entropy(z, t), t = softmax(z) rounded to the storage dtype and q = softmax(z) of the
     work: each entry within (|T - 1| + C_P2 eps (1 + |z_j - lse(z)|)) max(t_j, q_j) + tiny,
     T = sum t, with the larger eps and tiny of the storage and output dtypes: the rounding of
-    t and of the exponent of q (docs/API.md, Known limits, Cancellation). An entry with
+    t and of the exponent of q (docs/notes/limits.md, Cancellation). An entry with
     t_j = q_j = 0 has the floor tiny alone (its condition number can overflow, and 0 times
     inf would hide the other entries); a NaN excess counts as infinite."""
     eps = max(LIMITS[storage].eps, LIMITS[out].eps)
@@ -1041,7 +1041,7 @@ def _composed_marks() -> list[Any]:
 
     reason = (
         'backend="composed" runs the framework\'s operations: its failures are reported '
-        "separately (docs/API.md, Known limits); --runxfail reports them in full"
+        "separately (docs/notes/limits.md); --runxfail reports them in full"
     )
     return [pytest.mark.xfail(reason=reason, strict=False), pytest.mark.long]
 
@@ -1066,7 +1066,7 @@ def note(outcome: Outcome) -> None:
 
 
 def outside_kernel_coverage(family: str, batch: Batch, backend: tuple[str, str, str]) -> str | None:
-    """Why backend="kernel" on CUDA computes no such call (docs/TORCH.md, Backends: the
+    """Why backend="kernel" on CUDA computes no such call (docs/torch/backends.md: the
     smooth top-k hinges take k <= 32, the other top-k losses k <= 256 or, for top-k
     cross-entropy, k = C - 1), or None."""
     if backend[1] != "cuda" or backend[2] != "kernel" or family not in TOPK:
@@ -1096,7 +1096,7 @@ def run_p1(
         batch = batch.plain()
     work = work_dtype(dtype, precision)
     reason = outside_kernel_coverage(family, batch, backend)
-    if reason:  # docs/TORCH.md, Backends: backend="kernel" raises NotImplementedError
+    if reason:  # docs/torch/backends.md: backend="kernel" raises NotImplementedError
         outcome = Outcome(documented=[f"row 0: {reason}"])
         record(f"p1 {family} {mode} {'-'.join(backend)}", outcome)
         return outcome
@@ -1178,7 +1178,7 @@ def sweep(call: Call, kind: str, family: str, mode: str, backend: tuple[str, str
     assert not failures, "\n".join(failures[:40] + [f"{len(failures)} rows failed"])
 
 
-# The documented limits (docs/API.md, Known limits), one input each: (id, loss, dtype mode,
+# The documented limits (docs/notes/limits.md), one input each: (id, loss, dtype mode,
 # batch, the reason of outside_documented_range, the exact loss or None). test_documented_limits
 # asserts P1, P1' and the loss (relative 1e-6) on the CPU kernels, which each case fails
 # (strict xfail: a fix makes it pass, and the docs and outside_documented_range must change
@@ -1256,7 +1256,7 @@ def install_documented(namespace: dict[str, Any], call: Call, backends: list[Any
     """Define test_documented_limits and test_documented_limit_rows over the CPU backends."""
     import pytest
 
-    limit = "documented limit, docs/API.md#known-limits"
+    limit = "documented limit, docs/notes/limits.md"
     # The smoothed hinges' near-overflow rows fail on macOS arm64 and pass on some x86-64
     # kernels: not strict for them.
     cases = [

@@ -1,6 +1,6 @@
 """libsdca.optax against optax 0.2.9: the same values, output dtypes and gradients, the
 hinge's kinks included, across dtypes, shapes and axes; jit, grad and vmap; and the masked
-cases where libsdca gives the limit instead of optax's NaN (docs/JAX.md)."""
+cases where libsdca gives the limit instead of optax's NaN (docs/jax/optax.md)."""
 
 from __future__ import annotations
 

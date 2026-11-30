@@ -1,15 +1,19 @@
-"""check_gradient and check_loss of libsdca.torch: the logits' gradient of a loss compared,
-entry by entry, with cross-entropy in float64 work rounded once to the logits' dtype; and
-the invariants of the cross-entropy and distillation gradients on canonical inputs.
+"""check_cross_entropy_gradient and check_loss of libsdca.torch: the logits' gradient of a
+cross-entropy loss compared, entry by entry, with cross-entropy in float64 work rounded once
+to the logits' dtype; and the invariants of the cross-entropy and distillation gradients on
+canonical inputs.
+
+An example is one vector of class scores with its target: one sample of (N, C) logits, one
+position of one sample of (N, C, d1, ...) logits.
 
 Errors are counted in ulps of the logits' dtype: the number of representable values between
 an entry and its reference (ulp_distance), so a correctly rounded entry is 0 ulps off and an
 entry one representable value away is 1 ulp off, in the subnormal range too.
 
-The invariants are those of docs/API.md: gradient rows that sum to zero (Known limits, Row
-sums), cross-entropy tails kept down to the subnormal range (Known limits, Representation),
-an exactly zero distillation gradient at equal logits (Distillation losses), and the
-invariance to adding a constant to a row.
+The invariants are those of docs/notes/limits.md: gradient rows that sum to zero (Row sums),
+cross-entropy tails kept down to the subnormal range (Representation), an exactly zero
+distillation gradient at equal logits (Distillation), and the invariance to adding a
+constant to a row.
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from typing import Any
 import torch
 from torch.nn import functional as F
 
-__all__ = ["check_gradient", "check_loss"]
+__all__ = ["check_cross_entropy_gradient", "check_loss"]
 
 _INT = {
     torch.float64: torch.int64,
@@ -80,18 +84,18 @@ def _num(x: float | None) -> str:
     return f"{x:.4g}"
 
 
-# --- check_gradient ------------------------------------------------------------------------
+# --- check_cross_entropy_gradient --------------------------------------------------------
 
 
 @dataclasses.dataclass(frozen=True)
-class RowError:
-    """A row of a GradientReport: its index in the logits without the class dimension, its
-    label (the largest target probability for probability targets), its margin, its largest
-    error in ulps, its lost entries and the entry of the largest error with its value and
-    reference."""
+class ExampleError:
+    """An example of a GradientReport: its index in the logits without the class dimension,
+    its label (the largest target probability for probability targets), its margin, its
+    largest error in ulps, its lost entries and the entry of the largest error with its
+    value and reference."""
 
     index: tuple[int, ...]
-    target: int
+    label: int
     margin: float
     max_ulps: float
     lost: int
@@ -102,7 +106,7 @@ class RowError:
     def __str__(self) -> str:
         index = self.index[0] if len(self.index) == 1 else self.index
         return (
-            f"row {index}: target {self.target}, margin {_num(self.margin)}, "
+            f"example {index}: label {self.label}, margin {_num(self.margin)}, "
             f"{_num(self.max_ulps)} ulps at class {self.entry} "
             f"({self.value:.8g}, reference {self.reference:.8g}), {self.lost} lost"
         )
@@ -110,11 +114,11 @@ class RowError:
 
 @dataclasses.dataclass(frozen=True)
 class MarginBin:
-    """The rows of a GradientReport whose margin is in [low, high)."""
+    """The examples of a GradientReport whose margin is in [low, high)."""
 
     low: float
     high: float
-    rows: int
+    examples: int
     lost: int
     wrong_sign: int
     not_finite: int
@@ -124,17 +128,17 @@ class MarginBin:
 
 @dataclasses.dataclass(frozen=True)
 class GradientReport:
-    """The result of check_gradient. Counts are over the rows compared (not ignored, with a
-    finite reference): entries that are 0 where the reference is not (lost), of the opposite
-    sign (wrong_sign), not finite where the reference is (not_finite), and more than
-    tolerance ulps from the reference (beyond); max_ulps is the largest error in ulps of the
-    logits' dtype. bins break the rows down by the margin of their target logit over the
-    largest other logit; worst lists the rows with lost, wrong-sign or non-finite entries
-    first, then those of the largest errors."""
+    """The result of check_cross_entropy_gradient. Counts are over the examples compared
+    (not ignored, with a finite reference): entries that are 0 where the reference is not
+    (lost), of the opposite sign (wrong_sign), not finite where the reference is
+    (not_finite), and more than tolerance ulps from the reference (beyond); max_ulps is the
+    largest error in ulps of the logits' dtype. bins break the examples down by the margin
+    of their label's logit over the largest other logit; worst lists the examples with lost,
+    wrong-sign or non-finite entries first, then those of the largest errors."""
 
     dtype: torch.dtype
     reduction: str
-    rows: int
+    examples: int
     classes: int
     entries: int
     ignored: int
@@ -146,11 +150,11 @@ class GradientReport:
     beyond: int
     max_ulps: float
     bins: tuple[MarginBin, ...]
-    worst: tuple[RowError, ...]
+    worst: tuple[ExampleError, ...]
 
     def __str__(self) -> str:
         lines = [
-            f"Gradient check: {self.rows:,} rows x {self.classes:,} classes "
+            f"Gradient check: {self.examples:,} examples x {self.classes:,} classes "
             f"({_name(self.dtype)}, reduction {self.reduction!r}) against cross-entropy "
             "in float64 work, rounded once"
         ]
@@ -165,25 +169,25 @@ class GradientReport:
             lines.append(f"  {label:<30}{value}")
         if self.ignored or self.invalid:
             lines.append(
-                f"  {'rows left out':<30}{self.ignored:,} ignored, "
+                f"  {'examples left out':<30}{self.ignored:,} ignored, "
                 f"{self.invalid:,} with a non-finite reference"
             )
         lines.append("  margin z_y - max_{j != y} z_j:")
         lines.append(
-            f"    {'range':<14}{'rows':>10}{'lost':>10}{'wrong sign':>12}"
+            f"    {'range':<14}{'examples':>10}{'lost':>10}{'wrong sign':>12}"
             f"{'beyond':>10}{'max ulps':>12}"
         )
         for b in self.bins:
-            if b.rows:
+            if b.examples:
                 span = f"[{_num(b.low)}, {_num(b.high)})"
                 lines.append(
-                    f"    {span:<14}{b.rows:>10,}{b.lost:>10,}{b.wrong_sign:>12,}"
+                    f"    {span:<14}{b.examples:>10,}{b.lost:>10,}{b.wrong_sign:>12,}"
                     f"{b.beyond:>10,}{_num(b.max_ulps):>12}"
                 )
-        shown = [row for row in self.worst if row.max_ulps > 0]
+        shown = [example for example in self.worst if example.max_ulps > 0]
         if shown:
-            lines.append("  worst rows:")
-            lines.extend(f"    {row}" for row in shown)
+            lines.append("  worst examples:")
+            lines.extend(f"    {example}" for example in shown)
         return "\n".join(lines)
 
 
@@ -234,7 +238,7 @@ def _reference(logits: torch.Tensor, target: torch.Tensor, options: dict[str, An
 
 
 class _Totals:
-    """Running counts of check_gradient, on the logits' device."""
+    """Running counts of check_cross_entropy_gradient, on the logits' device."""
 
     def __init__(self, bins: int, device: torch.device) -> None:
         def zeros(dtype: torch.dtype = torch.int64) -> torch.Tensor:
@@ -246,7 +250,7 @@ class _Totals:
         self.norms = torch.zeros(2, dtype=torch.float64, device=device)
         self.ignored = torch.zeros((), dtype=torch.int64, device=device)
         self.invalid = torch.zeros((), dtype=torch.int64, device=device)
-        self.worst: list[tuple[tuple[bool, float], RowError]] = []
+        self.worst: list[tuple[tuple[bool, float], ExampleError]] = []
 
 
 def _rows_of(t: torch.Tensor, classes: bool) -> torch.Tensor:
@@ -315,13 +319,13 @@ def _chunk(
                     break
                 rank = (group is flagged, key)
                 totals.worst.append(
-                    (rank, _row_error(unravel(i), y, margin, row_max, lost, entry, g, r, i))
+                    (rank, _example_error(unravel(i), y, margin, row_max, lost, entry, g, r, i))
                 )
         totals.worst.sort(key=lambda e: e[0], reverse=True)
         del totals.worst[worst:]
 
 
-def _row_error(
+def _example_error(
     index: tuple[int, ...],
     y: torch.Tensor,
     margin: torch.Tensor,
@@ -331,9 +335,9 @@ def _row_error(
     g: torch.Tensor,
     r: torch.Tensor,
     i: int,
-) -> RowError:
+) -> ExampleError:
     j = int(entry[i])
-    return RowError(
+    return ExampleError(
         index,
         int(y[i]),
         float(margin[i]),
@@ -345,7 +349,7 @@ def _row_error(
     )
 
 
-def check_gradient(
+def check_cross_entropy_gradient(
     logits: torch.Tensor,
     target: torch.Tensor,
     loss: Callable[..., torch.Tensor] | None = None,
@@ -360,16 +364,31 @@ def check_gradient(
 ) -> GradientReport:
     """Compare the logits' gradient of a cross-entropy loss with an accurate reference.
 
-    loss(logits, target) (default torch.nn.functional.cross_entropy) is evaluated at a
-    private copy of logits and target and differentiated with respect to it, so a loss that
-    writes to its inputs leaves them intact; nothing is written to logits, their .grad or
-    the model. The reference is libsdca's cross_entropy with
-    precision="float64": the gradient in float64 work rounded once to the logits' dtype.
+    The loss must compute cross-entropy: the reference is libsdca's cross_entropy with
+    precision="float64", the gradient in float64 work rounded once to the logits' dtype. For
+    other losses, check_loss tests invariants that need no reference.
 
-    weight, ignore_index, reduction and label_smoothing describe the loss: they go to the
-    reference and to the default loss; a loss you pass must apply them itself. reduction
-    defaults to "mean" for a loss that returns a scalar and "none" (the gradient of the
-    sum) otherwise; pass reduction="sum" for a loss that sums.
+    loss(logits, target) is evaluated at a private copy of logits and target and
+    differentiated with respect to it, so a loss that writes to its inputs leaves them
+    intact; nothing is written to logits, their .grad or the model.
+
+    Args:
+        logits: Floating-point logits (C,), (N, C) or (N, C, d1, ...) on any device, as the
+            loss receives them. An example is one vector of C class scores.
+        target: Class labels or class probabilities, as torch.nn.functional.cross_entropy
+            takes them.
+        loss: The loss to check, a callable loss(logits, target) that returns a scalar or
+            per-example losses (default torch.nn.functional.cross_entropy).
+        weight, ignore_index, label_smoothing: The options of the loss, as in
+            torch.nn.functional.cross_entropy. They go to the reference and to the default
+            loss; a loss you pass must apply them itself.
+        reduction: The reduction of the loss. None takes "mean" for a loss that returns a
+            scalar and "none" (the gradient of the sum) otherwise; pass "sum" for a loss
+            that sums.
+        tolerance: Entries more than this many ulps from the reference count as beyond.
+        worst: The number of examples with the largest errors that the report lists.
+        margins: The edges of the report's margin bins, where the margin of an example is
+            its label's logit minus the largest other logit.
 
     For float64 logits the reference is float64 work itself, accurate to a few ulps.
 
@@ -484,13 +503,13 @@ def _compare(
         )
         for k in range(len(lows))
     )
-    rows = sum(rows_)
+    examples = sum(rows_)
     return GradientReport(
         dtype=z.dtype,
         reduction=reduction,
-        rows=rows,
+        examples=examples,
         classes=classes,
-        entries=rows * classes,
+        entries=examples * classes,
         ignored=int(totals.ignored),
         invalid=int(totals.invalid),
         lost=sum(lost),
@@ -508,7 +527,7 @@ def _compare(
 
 KINDS = ("cross_entropy", "labels", "distillation")
 DTYPES = (torch.float32, torch.bfloat16, torch.float16)
-# The row-sum bound c (eps_out ||g||_1) + 2 n eta of docs/API.md (Known limits, Row sums),
+# The row-sum bound c (eps_out ||g||_1) + 2 n eta of docs/notes/limits.md (Row sums),
 # with the documented constants of the CUDA kernels: c = 16 (float32 work), 128 (float64).
 ZERO_SUM_C = 16.0
 ZERO_SUM_C64 = 128.0
@@ -770,7 +789,7 @@ class _Run:
 
     def extremes(self) -> tuple[bool, str]:
         """Rows of finite logits up to finfo.max that span at most finfo.max (each a batch of
-        one; wider rows overflow the margins, docs/API.md, Known limits, Extreme spreads),
+        one; wider rows overflow the margins, docs/notes/limits.md, Extreme spreads),
         whose exact loss is finite: a finite loss and gradient."""
         m = self.x.info.max
         if self.distillation:

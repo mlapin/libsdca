@@ -334,8 +334,8 @@ def _precision(precision: object) -> str | None:
 
 
 class Loss:
-    """A loss of the shared vocabulary (docs/API.md) with its own parameters, as positional or
-    keyword arguments.
+    """A loss of the shared vocabulary (docs/reference/names.md) with its own parameters, as
+    positional or keyword arguments.
 
     Attributes:
         name: The shared name, a key of LOSSES.
@@ -485,7 +485,7 @@ _PROBABILISTIC = frozenset(("cross_entropy", "multilabel_cross_entropy"))
 class Probabilities:
     """Target probabilities (n, num_classes) for CrossEntropy: the distillation objective
     H(p_i, softmax(x_i W)). Rows must be finite and nonnegative; in fit and
-    coordinate_update they must also sum to one within gamma_{m+1} of the dtype of
+    coordinate_update they must also sum to one up to the rounding of the dtype of
     X (or the scores), and are renormalized in float64. loss_and_grad takes them as given (as
     torch.nn.functional.cross_entropy: the loss scales with the row sum)."""
 
@@ -495,7 +495,7 @@ class Probabilities:
 @dataclass(frozen=True, eq=False)
 class Kernel:
     """A Gram matrix K (n, n) as the input of fit (in place of features X); it must be
-    symmetric positive semidefinite (docs/API.md#options)."""
+    symmetric positive semidefinite (docs/reference/solver.md, Kernel input)."""
 
     gram: npt.ArrayLike
 
@@ -588,7 +588,7 @@ def _check_loss(loss: object, objective: bool = False) -> Loss:
 
 def _labels(y: Any, n: int, loss: str | None = None) -> IndexArray:
     """One integer class label per example as a contiguous int64 array (n,); the texts of
-    loss_and_grad name its loss (docs/API.md, Errors: one text per error)."""
+    loss_and_grad name its loss (docs/reference/errors.md: one text per error)."""
     y = _numpy(y)
     try:
         labels = np.asarray(y)
@@ -741,7 +741,7 @@ def loss_and_grad(
 
     Args:
         logits: Scores (n, classes), classes >= 2; a score of -inf masks its class
-            (docs/API.md, Masked classes).
+            (docs/notes/masked-classes.md).
         target: What the loss takes: integer labels (n,) for the single-label losses and
             ProximalCrossEntropy; a boolean mask (n, classes) or a sequence of integer label
             sets for the multilabel losses; teacher logits (n, classes) for Distillation and
@@ -755,7 +755,7 @@ def loss_and_grad(
             CPUs; a positive integer caps them. The results do not depend on it.
         check_rows: Raise ValueError for an invalid row instead of returning NaN rows.
         weight: Class weights (classes,), finite and nonnegative, of the single-label losses
-            (docs/API.md, Options): a row's loss is w_y times its loss, and CrossEntropy's
+            (docs/reference/targets.md): a row's loss is w_y times its loss, and CrossEntropy's
             targets (labels or Probabilities) take the target weights w_j t_j, as PyTorch's
             cross_entropy (None: every weight 1).
         label_smoothing: CrossEntropy's eps in [0, 1]: the targets (1 - eps) t + eps / classes
@@ -1160,7 +1160,7 @@ def fit(
         eval_on_start: Also evaluate before the first epoch.
         recompute_primal: Rebuild W = center + A.T @ X at each evaluation (features).
         shrinking: What the epochs of the hinge losses leave out: "auto" (the default,
-            "both"), "off", "heuristic", "safe" or "both" (docs/API.md#shrinking). The
+            "both"), "off", "heuristic", "safe" or "both" (docs/reference/solver.md, Shrinking). The
             other losses update every class of every example and take "auto" only.
         seed: The order of the examples in the epochs, an integer in [0, 2**64).
         num_classes: Number of classes (>= 2); None infers it from y.

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from conformance.references import Loss, evaluate
 
-# Relative error budget in working eps (docs/API.md, Known limits): the CPU paths and JAX measure at most
+# Relative error budget in working eps (docs/notes/limits.md): the CPU paths and JAX measure at most
 # 0.15 eps on these cases.
 BUDGET = 64
 
@@ -48,8 +48,8 @@ def check_reference(
     work: type[np.floating[Any]] | None = None,
 ) -> None:
     """values and gradients (unless None) within the documented budget of the reference:
-    64 eps of each entry in float64 work, of (p + q) / T in float32 work (docs/API.md, Known
-    limits)."""
+    64 eps of each entry in float64 work, of (p + q) / T in float32 work
+    (docs/notes/limits.md)."""
     expected_value, expected_gradient = reference(student, teacher, temperature)
     info = np.finfo(student.dtype)
     eps = float(np.finfo(work or student.dtype).eps)
@@ -88,7 +88,7 @@ def check_temperature_case(
     (gradient,) = torch.autograd.grad(value.sum(), x)
     values, gradients = value.detach().cpu().numpy(), gradient.cpu().numpy()
     # A row whose spread overflows the work type may be invalid: then its
-    # value and every gradient entry are NaN (docs/API.md, Known limits).
+    # value and every gradient entry are NaN (docs/notes/limits.md).
     with np.errstate(over="ignore"):
         spread = np.maximum(np.ptp(students, 1), np.ptp(teachers, 1))
     overflows = ~np.isfinite(spread.astype(dtype))

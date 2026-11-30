@@ -216,7 +216,7 @@ def test_masked_classes():
 @pytest.mark.parametrize("backend", ["auto", "composed"])
 def test_invalid_rows_are_nan(backend: str):
     """A negative target, a NaN logit or a row of masked classes makes its row NaN; the other
-    rows keep their values (docs/API.md, Invalid rows)."""
+    rows keep their values (docs/reference/errors.md, Invalid rows)."""
     z, t = torch.randn(2, 4), torch.softmax(torch.randn(2, 4), 1)
     want = F.cross_entropy(z, t, reduction="none")
     bad = t.clone()
@@ -235,7 +235,7 @@ def test_invalid_rows_are_nan(backend: str):
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
 def test_weighted_confident_row_limit(device: str):
-    """docs/API.md, Known limits, "Class weights on confident probability-target rows": a
+    """docs/notes/limits.md, "Class weights on confident probability-target rows": a
     class weight 2**100 on the target of [140, 0, ..., 0] brings the competitors' terms, which
     float32 work forms below its range, back into range. They are lost, by at most the weight
     times the competitors' terms below exp(-132) of the maximum; label targets and

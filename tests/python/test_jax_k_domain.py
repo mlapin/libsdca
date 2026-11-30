@@ -1,5 +1,5 @@
 """The JAX top-k losses check 1 <= k < classes on every backend; k is a required keyword
-of the top-k losses only (docs/API.md, parameter domains)."""
+of the top-k losses only (docs/reference/losses.md, Parameters)."""
 
 import jax
 import jax.numpy as jnp

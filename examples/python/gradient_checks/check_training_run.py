@@ -1,11 +1,12 @@
 """Check the logits' gradient of a training run every few steps.
 
-A classifier trains until many of its rows are confident. Every `--every` steps, `audit`
-passes the batch's logits, labels and the run's loss to `check_gradient`, which compares the
-gradient that the loss returns with an accurate reference and counts, by the margin of each
-row's label, the entries the loss rounds to zero; the last step is always checked. The run
-then repeats with libsdca's `CrossEntropyLoss`, which keeps them. The last check of each run
-prints in full.
+A classifier trains until it is confident about many of its examples. Every `--every`
+steps, `audit` passes the logits and labels of the batch and the loss of the run to
+`check_cross_entropy_gradient`. The check compares the gradient that the loss returns with
+an accurate reference. It counts the entries that the loss rounds to zero, grouped by the
+margin of each example's label. The last step is always checked. The run then repeats with
+libsdca's `CrossEntropyLoss`, which keeps these entries. The last check of each run prints
+in full.
 
     python check_training_run.py [--steps 600] [--every 100]
 
@@ -16,7 +17,7 @@ import argparse
 from collections.abc import Callable
 
 import torch
-from libsdca.torch import CrossEntropyLoss, check_gradient
+from libsdca.torch import CrossEntropyLoss, check_cross_entropy_gradient
 from torch import nn
 
 
@@ -24,7 +25,7 @@ def audit(
     step: int, logits: torch.Tensor, labels: torch.Tensor, criterion: Callable[..., torch.Tensor]
 ):
     """Print one line per check and return the report."""
-    report = check_gradient(logits, labels, criterion)
+    report = check_cross_entropy_gradient(logits, labels, criterion)
     confident = sum(b.lost for b in report.bins if b.low >= 16)
     print(
         f"  step {step:4d}  lost {report.lost:5d} of {report.entries:,} entries "

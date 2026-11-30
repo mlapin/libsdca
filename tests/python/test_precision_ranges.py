@@ -74,7 +74,7 @@ class PrecisionRangeTests:
                         )
                         (gradient,) = torch.autograd.grad(value.sum(), x)
                         # A row whose spread (2 max) overflows the work type may be invalid:
-                        # a NaN row (docs/API.md, Known limits: Extreme spreads).
+                        # a NaN row (docs/notes/limits.md: Extreme spreads).
                         work = torch.float64 if precision == "float64" else dtype
                         if 2 * large > torch.finfo(work).max and value.isnan().all():
                             assert gradient.isnan().all()

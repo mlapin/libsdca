@@ -1,10 +1,12 @@
 """Check a cross-entropy written by hand, or taken from another library, before training.
 
-`check_loss` runs a loss on canonical inputs (random, masked and confident rows of 2, 10 and
-1000 classes, in float32, bfloat16 and float16) and checks the invariants of its gradient:
-rows that sum to zero, the label's entry of confident rows, shifts, extreme logits and rows
-with one finite class. This script checks four common ways to write cross-entropy,
-libsdca's, a compiled loss and a distillation loss, and shows `strict=True` for a test suite.
+`check_loss` runs a loss on a fixed set of inputs: random, masked and confident examples
+with 2, 10 and 1000 classes, in float32, bfloat16 and float16. It checks properties that
+the gradient of a correct loss has. The gradient entries of an example sum to zero. The
+entry of the label is not zero for a confident example. Shifted, extreme and masked logits
+give the expected gradient. This script checks four common ways to write cross-entropy,
+libsdca's loss, a compiled loss and a distillation loss, and shows `strict=True` for a
+test suite.
 
     python check_custom_loss.py
 

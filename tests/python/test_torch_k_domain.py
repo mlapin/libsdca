@@ -1,5 +1,5 @@
 """The top-k PyTorch losses check 1 <= k < classes on every backend: k < 1 when the function
-or module is given it, k >= classes with the logits (docs/API.md, parameter domains). k is
+or module is given it, k >= classes with the logits (docs/reference/losses.md, Parameters). k is
 required and keyword-only; the other losses take no k."""
 
 import pytest

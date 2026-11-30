@@ -117,7 +117,7 @@ logits-sized buffer: 220 MB more.
 
 libsdca 0.4.0 always held that second buffer inside a compiled graph. Its compiled backward
 now writes the gradient over the logits wherever Inductor finds that nothing else reads them
-([docs/TORCH.md](../../../docs/TORCH.md#memory)). That gives PyTorch's peak without a bias, and
+([docs/TORCH.md](../../../docs/torch/memory.md)). That gives PyTorch's peak without a bias, and
 220 MB less than PyTorch with one, with the same kernels and step time. In JAX, libsdca needs 18 MB more (3%).
 
 ## Accuracy of the logits' gradient
