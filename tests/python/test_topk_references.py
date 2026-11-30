@@ -9,7 +9,7 @@ from scipy.optimize import minimize
 
 # Whether long double extends double (x87, binary128). Where it is double (Apple
 # arm64), the extended retries have the range of double: beyond it a block raises
-# (docs/API.md, Known limits).
+# (docs/notes/limits.md).
 _LONG_DOUBLE = np.finfo(np.longdouble)
 WIDE_LONG_DOUBLE = _LONG_DOUBLE.nmant >= 63 and _LONG_DOUBLE.maxexp > 1024
 

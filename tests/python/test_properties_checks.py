@@ -67,12 +67,32 @@ def test_zero_sum_bound_and_c() -> None:
 
 
 def test_cuda_constant_is_separate() -> None:
-    """A float32 row 16 eps off zero fails the CPU bound and passes the CUDA one (C_CUDA)."""
+    """A float32 row 4 eps off zero (c = 2) fails the CPU bound (C_LOW) and passes the CUDA one
+    (C_CUDA)."""
     eps = LIMITS["float32"].eps
-    g = np.array([-1.0, 1.0 - 16 * eps])
+    g = np.array([-1.0, 1.0 - 4 * eps])
     total, cpu, _ = P.zero_sum_bound(g, "float32", flush=False)
     _, cuda, _ = P.zero_sum_bound(g, "float32", flush=False, cuda=True)
     assert cpu < total <= cuda
+
+
+def test_float64_rows_use_the_documented_c() -> None:
+    """A float64 row passes at c just below its constant and fails just above it, on the CPU
+    (C_FLOAT64) and CUDA (C_CUDA_FLOAT64): the bound is c eps sum |g|, not a relative 1e-12."""
+    eps = LIMITS["float64"].eps
+    for cuda in (False, True):
+        c = P.row_sum_c("float64", cuda)
+        for k, ok in ((c - 1, True), (c + 1, False)):
+            g = np.array([-0.5, 0.5 - k * eps])  # sum k eps, 1-norm 1 - k eps
+            total, bound, _ = P.zero_sum_bound(g, "float64", flush=False, cuda=cuda)
+            assert (total <= bound) == ok, (cuda, k, total, bound)
+
+
+def test_nonfinite_rows_fail() -> None:
+    """A NaN or an infinite entry fails the bound (a comparison with NaN is false)."""
+    for bad in (math.nan, math.inf):
+        total, bound, c = P.zero_sum_bound(np.array([-1.0, bad]), "float32", flush=False)
+        assert not total <= bound and math.isinf(c)
 
 
 def test_cuda_kernel_coverage() -> None:

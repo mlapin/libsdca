@@ -1,7 +1,7 @@
 #ifndef SDCA_PROX_H
 #define SDCA_PROX_H
 
-// Projections and proximal operators (docs/CPP.md, Projections and proximal operators).
+// Projections and proximal operators (docs/cpp/projections.md).
 
 #include <algorithm>
 #include <iterator>

@@ -377,7 +377,7 @@ struct screening_rules {
 };
 
 // A training objective 0.5 ||W - W0||^2 + c sum_i loss_i by its loss's shared name
-// (docs/API.md): k for the top-k losses (0 for the others) and gamma >= 0 smoothing the
+// (docs/reference/names.md): k for the top-k losses (0 for the others) and gamma >= 0 smoothing the
 // hinges (0: nonsmooth, and for the other losses).
 struct objective_spec {
   kernel::Kind kind;

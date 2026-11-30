@@ -207,7 +207,7 @@ void run(Kind kind, std::size_t c, int precision, double value_tol, double grad_
         for (std::size_t j = 0; j < c; ++j)
           if (p[j] > 0) want -= p[j] * log_q[j];
         for (std::size_t j = 0; j < c; ++j) g[j] = (q[j] - p[j]) / temperature * scale;
-        // Float work: 64 float eps of (p + q) / T (docs/API.md, Known limits).
+        // Float work: 64 float eps of (p + q) / T (docs/notes/limits.md).
         if (sizeof(S) < sizeof(double) && precision != 2)
           for (std::size_t j = 0; j < c; ++j)
             allowed[j] = 64 * R(FLT_EPSILON) * (p[j] + q[j]) / temperature * std::fabs(scale);

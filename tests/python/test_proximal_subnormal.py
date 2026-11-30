@@ -11,7 +11,7 @@ import torch
 from libsdca.torch import Backend, proximal_cross_entropy
 
 # The CPU kernels lose the relative accuracy of a proximal loss whose competitors' terms each
-# underflow the work type, though their sum does not (docs/API.md, Known limits).
+# underflow the work type, though their sum does not (docs/notes/limits.md).
 LIMIT = pytest.mark.xfail(strict=True, reason="known limit: proximal tails beyond exp's range")
 
 

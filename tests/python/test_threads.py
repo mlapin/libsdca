@@ -1,4 +1,4 @@
-"""Automatic threading (docs/API.md, Threads): with num_threads omitted and no
+"""Automatic threading (docs/notes/threads.md): with num_threads omitted and no
 SDCA_NUM_THREADS or OMP_NUM_THREADS, a call with much work takes worker threads. The
 timing-sensitive test is marked serial: CI runs it alone (-m serial, without -n)."""
 

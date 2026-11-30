@@ -64,8 +64,8 @@ SDCA_LANE void zero_row(G* g, std::size_t n) {
 }
 
 // A gradient entry x formed in double, rounded once into G: +0.0 where W rounds it to zero (at
-// most half W's least subnormal, whatever the flush mode; docs/API.md, Signed zeros), a 16-bit
-// G keeping the sign of a nonzero W entry.
+// most half W's least subnormal, whatever the flush mode; docs/notes/masked-classes.md, Signed
+// zeros), a 16-bit G keeping the sign of a nonzero W entry.
 template <typename W, typename G>
 SDCA_LANE G work_entry(double x) {
   constexpr double half = static_cast<double>(std::numeric_limits<W>::denorm_min()) / 2;

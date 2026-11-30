@@ -5,7 +5,7 @@ loss(name, scores, target, **options) is the frontends' entry point. Behind it, 
 a function (xp, logits, target, **params) -> per-row losses (rows,) of (rows, classes)
 logits, differentiable in the logits by the framework: classes last, 16-bit logits computed
 in float32 (pass float64 logits for float64 work). Masked classes (-inf) follow
-docs/API.md in the same batched pass; invalid rows are NaN, with NaN gradients.
+docs/notes/masked-classes.md in the same batched pass; invalid rows are NaN, with NaN gradients.
 
 Cross-entropy (labels and probabilities), multilabel cross-entropy, distillation and the
 nonsmooth hinges differentiate at any order and in forward mode. The smoothed hinges, top-k

@@ -74,7 +74,7 @@ EXCEPTIONS = {
         "types in no public function: 16-bit cases compare cpp_kernel, torch, jax and numpy."
     ),
     "numpy_16bit": (
-        "NumPy casts 16-bit logits to float32 storage (docs/API.md#precision), so its "
+        "NumPy casts 16-bit logits to float32 storage (docs/notes/precision.md), so its "
         "gradient is float32: compared after rounding it once to the 16-bit type."
     ),
     "loss_h_scope": (

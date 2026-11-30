@@ -1,6 +1,6 @@
-"""Batched projections of the smoothed hinges onto simplex-like sets (docs/API.md,
-Projections), on (rows, classes) arrays of any namespace. valid marks the entries a row
-projects; the others are zero in the result.
+"""Batched projections of the smoothed hinges onto simplex-like sets
+(docs/reference/projections.md), on (rows, classes) arrays of any namespace. valid marks the
+entries a row projects; the others are zero in the result.
 """
 
 from __future__ import annotations

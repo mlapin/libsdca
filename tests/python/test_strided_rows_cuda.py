@@ -116,3 +116,52 @@ def test_strided_labels_against_float64():
     (want_grad,) = torch.autograd.grad(want, x)
     torch.testing.assert_close(value.double(), want, rtol=2e-6, atol=0)
     assert ((grad.double() - want_grad).abs() <= 2.0**-8 * want_grad.abs().max()).all()
+
+
+@pytest.mark.parametrize("offset,pad", [(1, 1), (3, 9)])
+@pytest.mark.parametrize("reuse", [False, True])
+def test_wide_strided_bfloat_distillation(offset: int, pad: int, reuse: bool):
+    from libsdca.torch import distillation_loss
+
+    gen = torch.Generator(device="cuda").manual_seed(1729)
+    n, c = 11, 8193
+    z = torch.randn(n, c, generator=gen, device="cuda", dtype=torch.bfloat16)
+    t = torch.randn_like(z)
+    t[0] = z[0]
+    t[1] = z[1]
+    t[1, 0] += 0.0625
+    t[2, ::7] = z[2, ::7] = -torch.inf
+    view = _strided(z, offset, pad)
+    upstream = torch.arange(n, device="cuda", dtype=torch.float32) - 4
+
+    def evaluate(scores: torch.Tensor):
+        scores.requires_grad_()
+        values = distillation_loss(scores, t, reduction="none", temperature=2.0, reuse_logits=reuse)
+        (grad,) = torch.autograd.grad(values, scores, upstream.to(values.dtype), retain_graph=True)
+        return values.detach(), grad
+
+    expected = evaluate(z.clone())
+    actual = evaluate(view)
+    for a, b in zip(actual, expected, strict=True):
+        torch.testing.assert_close(a, b, rtol=0, atol=0, equal_nan=True)
+    assert torch.count_nonzero(actual[1][0]) == 0
+    assert torch.equal(view, z)
+    assert view._base is not None
+    assert view._base[:, :offset].isnan().all() and view._base[:, offset + c :].isnan().all()
+
+
+def test_wide_distillation_overwrites_only_strided_scores():
+    from libsdca._frontend import KINDS
+
+    c = 8193
+    z = torch.randn(11, c, device="cuda", dtype=torch.bfloat16)
+    t = torch.randn_like(z)
+    t[0] = z[0]
+    z[1, ::9] = t[1, ::9] = -torch.inf
+    args = (None, None, KINDS["distillation"], 1, 0.0, 2.0, 0.0, -100, False, 0, 1.0, True, True)
+    _, expected = torch.ops.libsdca.loss(z, t, *args)
+    view = _strided(z, 3, 9)
+    torch.ops.libsdca.loss_(view, t, *args)
+    torch.testing.assert_close(view, expected, rtol=0, atol=0, equal_nan=True)
+    assert view._base is not None
+    assert view._base[:, :3].isnan().all() and view._base[:, c + 3 :].isnan().all()

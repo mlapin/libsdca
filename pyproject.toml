@@ -83,7 +83,7 @@ Homepage = "https://mlapin.github.io/libsdca/"
 "Technical Report" = "https://mlapin.github.io/libsdca/report/"
 Documentation = "https://github.com/mlapin/libsdca#documentation"
 Source = "https://github.com/mlapin/libsdca"
-Changelog = "https://github.com/mlapin/libsdca/blob/v0.4.0/CHANGELOG.md"
+Changelog = "https://github.com/mlapin/libsdca/blob/v0.4.1/CHANGELOG.md"
 Issues = "https://github.com/mlapin/libsdca/issues"
 
 [tool.setuptools.dynamic]
@@ -123,7 +123,7 @@ target-version = "py310"
 line-length = 100
 include = [
   "python/*.py", "python/libsdca/**/*.py", "tests/python/**/*.py", "tools/*.py",
-  "examples/python/*.py", "sdca_build.py", "setup.py",
+  "examples/python/**/*.py", "sdca_build.py", "setup.py",
 ]
 extend-exclude = ["vendor", "build"]
 

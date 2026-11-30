@@ -13,7 +13,7 @@ from typing import Any
 
 import torch
 
-from . import common
+from . import DISTILLATION_REGISTER_CLASSES, common
 from .common import Call, Ref
 from .math import bits
 
@@ -156,14 +156,25 @@ def run(
     a 0-d factor for every row or None (any float dtype); divisor: a 0-d float64 the
     gradient factors divide by; stats: what a forward with save returned as S; reduction: L
     holds the sum or mean of the values (value_dtype, also V's without a reduction), D a
-    mean's divisor of label weights."""
+    mean's divisor of label weights. Streamed distillation preserves the student's row
+    stride when both student and teacher use bfloat16 and the working precision is
+    float32 (the bfloat16 default). Float32 inputs, mixed dtypes and float64 working
+    precision use a packed copy of a row-strided student."""
     n, c = scores.shape
     stride = 0 if shape_only else row_stride(scores)
     # Kernels without strides take a contiguous copy (an inplace gradient goes back into the
     # caller's scores); its launches then do not install into the C++ replay, which would
     # bind the caller's scores instead.
     original = None
-    if stride and not _strided(kind, k):
+    if stride and not (
+        _strided(kind, k)
+        or (
+            kind == common.DISTILLATION
+            and c > DISTILLATION_REGISTER_CLASSES
+            and scores.dtype == target.dtype == torch.bfloat16
+            and precision != 2
+        )
+    ):
         original, scores, stride = scores, scores.contiguous(), 0
     rowwise = (
         common.UNIFORM if row_upstream is None

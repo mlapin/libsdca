@@ -177,6 +177,36 @@ def test_fullgraph_compiled_and_cuda_graph_replay() -> None:
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("reduction", ["mean", "none"])
+def test_compiled_cuda_call_guards_only_its_arguments(reduction: str) -> None:
+    # Dynamo checks its guards on every call of a compiled function; guards on the front
+    # end's globals cost small calls replayed as CUDA graphs about 20 us of host time.
+    frames = getattr(getattr(torch._C, "_dynamo", None), "eval_frame", None)
+    entries = getattr(frames, "_debug_get_cache_entry_list", None)
+    if entries is None or not hasattr(torch.compiler, "nonstrict_trace"):
+        pytest.skip("PyTorch without nonstrict_trace or Dynamo's cache entries")
+    x = torch.randn(8, 4097, device="cuda").requires_grad_()
+    y = torch.randint(4097, (8,), device="cuda")
+    torch._dynamo.reset()
+    try:
+        compiled = torch.compile(cross_entropy, fullgraph=True, dynamic=False)
+        value = compiled(x, y, reduction=reduction)
+        (grad,) = torch.autograd.grad(value.sum(), x)
+        expected = cross_entropy(x, y, reduction=reduction)
+        check(value, expected)
+        check(grad, torch.autograd.grad(expected.sum(), x)[0])
+        guards = "\n".join(str(e.guard_manager) for e in entries(cross_entropy.__code__))
+        # The front end still checks the call, while aot_autograd traces it.
+        with pytest.raises(ValueError, match="reduction"):
+            torch.compile(cross_entropy, dynamic=False)(x, y, reduction="average")
+    finally:
+        torch._dynamo.reset()
+    assert guards
+    for traced in ("in prepare", "in _cross_entropy_call", "in run", "_CE_CALLS"):
+        assert traced not in guards
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("wrapper", ["ddp", "fsdp2"])
 def test_distributed_head_gives_local_bfloat_logits(tmp_path: Path, wrapper: str) -> None:
     import torch.distributed as dist

@@ -1,5 +1,5 @@
 """The top-k PyTorch losses check 1 <= k < classes on every backend: k < 1 when the function
-or module is given it, k >= classes with the logits (docs/API.md, parameter domains). k is
+or module is given it, k >= classes with the logits (docs/reference/losses.md, Parameters). k is
 required and keyword-only; the other losses take no k."""
 
 import pytest
@@ -112,7 +112,7 @@ def test_losses_without_k_reject_it():
         (sdca_torch.multilabel_hinge_loss, mask),
     ):
         with pytest.raises(TypeError):
-            function(z, y, k=2)  # pyright: ignore[reportCallIssue]
+            function(z, y, k=2)
     for module in (
         sdca_torch.MulticlassHingeLoss,
         sdca_torch.ProximalCrossEntropyLoss,

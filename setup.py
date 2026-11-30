@@ -37,7 +37,7 @@ def _define(macro: str) -> tuple[str, str]:
 extensions = []
 variant = "pure"
 requirements = ["numpy>=1.23"]
-# The BLAS package a PACKAGE build links and requires (docs/API.md#blas), recorded next to the
+# The BLAS package a PACKAGE build links and requires (docs/notes/blas.md), recorded next to the
 # library for python/libsdca/_native.py.
 package = None
 if enabled("SDCA_BUILD_NATIVE"):

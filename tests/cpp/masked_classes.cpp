@@ -1,9 +1,9 @@
-// Masked classes (scores of -inf; docs/API.md, Masked classes): the rows of
+// Masked classes (scores of -inf; docs/notes/masked-classes.md): the rows of
 // masked_cases.h (tests/python/masked_cases.py) through the C++ loss functions and
 // the C ABI (the rows of probability targets: the C ABI only), in float and double storage
 // and work. A valid row gives its expected
 // loss and gradient: its exact entries (zeros, +0.0, and infinities) to the byte, the others
-// to a tolerance. An invalid one is an invalid row (docs/API.md, Errors): the C ABI returns
+// to a tolerance. An invalid one is an invalid row (docs/reference/errors.md): the C ABI returns
 // SDCA_INVALID_ROWS with the count and the first invalid row in its message, the C++
 // functions throw std::invalid_argument; invalid target probabilities are invalid rows of the
 // C ABI too. With check_rows 1 the C ABI gives the same message as an argument error and

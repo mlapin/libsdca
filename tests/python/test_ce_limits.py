@@ -146,8 +146,8 @@ def test_float32_first_class_entry(classes: int) -> None:
 
 
 def test_float32_underflow_is_positive_zero() -> None:
-    """Entries that underflow float work are +0.0 (docs/API.md, Signed zeros), the label's and
-    the first class's formed in double included."""
+    """Entries that underflow float work are +0.0 (docs/notes/masked-classes.md, Signed zeros),
+    the label's and the first class's formed in double included."""
     z = np.array([[0.0, -200.0, -200.0]], np.float32)
     targets = (np.array([0]), libsdca.Probabilities(np.array([[1.0, 0.0, 0.0]], np.float32)))
     for target in targets:

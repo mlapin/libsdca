@@ -12,7 +12,7 @@ the allowances are the documented terms of their regimes:
 
 - delta = C eps_w (working eps) for top-k entropy with float32 work, and for distillation and
   proximal distillation on CUDA, plus C eps_w x_min / 2 for the native float32 top-k rows;
-- distillation with float32 work: 64 float32 eps of (p + q) / T (docs/API.md, Known limits);
+- distillation with float32 work: 64 float32 eps of (p + q) / T (docs/notes/limits.md);
 - proximal_cross_entropy: 64 working eps of the row's gradient 1-norm (a 36-digit
   proximal oracle);
 - hinges: their margins 1 + z_j - z_y are formed in working precision,
@@ -26,7 +26,7 @@ the allowances are the documented terms of their regimes:
   entry, times sqrt(C / 1000) from 1000 classes; smoothed hinges add 64 working eps of
   sqrt(C) (1 + max|z|) / gamma. 16-bit logits with float32 work add 100 float32 eps of
   max(|loss|, 1) and one 16-bit unit plus 2000 float32 eps of the row's largest gradient
-  entry (docs/API.md, Known limits).
+  entry (docs/notes/limits.md).
 
 The other families (offsets, finfo.max, far tails, capped and documented rows) are those of
 the release corpus, where the bound above holds entry by entry. A nonsmooth hinge's gradient is
@@ -75,7 +75,7 @@ class Setting:
     @property
     def work(self) -> str:
         """float64 storage or precision="float64": double; else float (16-bit storage in
-        float32), on every backend (docs/API.md, Precision)."""
+        float32), on every backend (docs/notes/precision.md)."""
         return "float64" if "float64" in (self.dtype, self.precision) else "float32"
 
     @property

@@ -57,7 +57,7 @@
  * process may run on (at most a loaded OpenMP runtime's thread count, else
  * OMP_NUM_THREADS), split among concurrent calls; 1 is serial. A fit's epochs
  * are sequential; its evaluations and checks use the threads
- * (docs/API.md#threads).
+ * (docs/notes/threads.md).
  *
  * The computing entry points run in the default IEEE floating-point modes
  * (subnormals kept, round to nearest, no traps) and restore the caller's.
@@ -100,14 +100,14 @@ enum sdca_dtype {
  * storage; FLOAT64 works in double (float32 storage keeps a fit's iterate in
  * double and returns it rounded once). float32 work bounds the accuracy of the
  * results, but takes double where float cannot hold a parameter or a row's
- * spread (docs/API.md#precision). */
+ * spread (docs/notes/precision.md). */
 enum sdca_precision {
   SDCA_PRECISION_DEFAULT = 0,
   SDCA_PRECISION_FLOAT32 = 1,
   SDCA_PRECISION_FLOAT64 = 2
 };
 
-/* The losses by their shared names (docs/API.md#loss-definitions). */
+/* The losses by their shared names (docs/reference/losses.md). */
 enum sdca_loss_kind {
   SDCA_LOSS_CROSS_ENTROPY = 0,            /* labels or probabilities */
   SDCA_LOSS_TOPK_CROSS_ENTROPY = 1,       /* labels; k */
@@ -235,7 +235,7 @@ struct sdca_targets {
 /* Losses (n) and, unless gradients is NULL, their gradients (n, num_classes)
  * at the scores of dtype, n >= 0 and num_classes >= 2. Values are double;
  * gradients are in the dtype (subgradients at the kinks of the nonsmooth
- * hinges). A score of -inf masks its class (docs/API.md, Masked classes): the
+ * hinges). A score of -inf masks its class (docs/notes/masked-classes.md): the
  * row's loss is its limit, with a gradient of +0.0 at that class (+inf where a
  * target probability is positive there); teacher logits of -inf are teacher
  * probabilities of 0. Invalid rows: see Results above. */
@@ -280,8 +280,8 @@ int sdca_reduce_row_groups(int dtype, int reduction, size_t groups, size_t rows_
  * n >= 0 and num_classes >= 2, all in dtype. norm2 (n) holds each example's
  * squared norm; c and every norm2[i] are finite and positive, and c, norm2[i]
  * and c * norm2[i] normal in the storage type. previous must be feasible for
- * the objective (as a fit's duals are; checked to the tolerances of
- * docs/API.md); out may be previous itself. */
+ * the objective (as a fit's duals are; checked up to rounding); out may be
+ * previous itself. */
 int sdca_dual_update(const struct sdca_loss* loss, double c, const struct sdca_execution* execution,
                      int dtype, size_t n, size_t num_classes, const void* scores,
                      const struct sdca_targets* targets, const void* previous, const double* norm2,
@@ -290,7 +290,7 @@ int sdca_dual_update(const struct sdca_loss* loss, double c, const struct sdca_e
 /* Training data: features x (n, d) or a Gram matrix x (n, n) with d = n. A
  * Gram matrix must be symmetric positive semidefinite: a nonnegative diagonal,
  * symmetry and |K_ij| <= sqrt(K_ii K_jj) are checked to the tolerances of
- * docs/API.md. */
+ * docs/reference/solver.md (Kernel input). */
 enum sdca_input_kind { SDCA_INPUT_FEATURES = 0, SDCA_INPUT_KERNEL = 1 };
 
 struct sdca_input {
@@ -393,7 +393,7 @@ size_t sdca_max_extent(void);
  * row per class (NULL for a Gram matrix), in the dtype of the input. center
  * (num_classes, d) may be NULL (zero; NULL for a Gram matrix). initial_dual
  * (n, num_classes) starts the fit from these duals (NULL: zeros), which must be
- * feasible for the objective (checked to the tolerances of docs/API.md;
+ * feasible for the objective (checked up to rounding;
  * single-label rows get the label entry that makes them sum to zero exactly);
  * the library builds the starting W = center + x' initial_dual in double.
  * initial_dual may be dual itself. history holds history_rows rows of

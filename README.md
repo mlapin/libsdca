@@ -8,34 +8,32 @@
 
 **libsdca** is an accurate and fast implementation of classification losses: cross-entropy,
 multiclass and multilabel SVM hinges, top-*k* losses and knowledge distillation. The losses
-are available as PyTorch and JAX layers on CPU and CUDA and as NumPy, Rust, C++ and C
-functions, and a stochastic dual coordinate ascent (SDCA) solver trains linear and kernel
+are available as PyTorch modules and JAX functions on CPU and CUDA, and as NumPy, Rust, C++
+and C functions. A stochastic dual coordinate ascent (SDCA) solver trains linear and kernel
 classifiers with the multiclass and multilabel training objectives.
 
-- **Accurate:** For confident predictions, the cross-entropy kernels avoid softmax collapse
-  [7] and can retain losses and gradient entries down to the subnormal range of the output
-  dtype ([known limits](docs/API.md#known-limits)).
-  - Distillation gradients are exactly zero at equal student and teacher logits [6].
-  - Losses and gradients are checked against high-precision references
-    ([technical report](https://mlapin.github.io/libsdca/report/)).
+- **Accurate:** Losses and gradients are checked against high-precision references
+  ([technical report](https://mlapin.github.io/libsdca/report/)), and the remaining
+  limits are documented ([known limits](docs/notes/limits.md)).
+  - For confident predictions, the cross-entropy kernels avoid softmax collapse [6] and can
+    retain losses and gradient entries down to the subnormal range of the output dtype.
+  - Distillation gradients are exactly zero at equal student and teacher logits [5].
 - **Fast:** Fused CPU and CUDA kernels implement the losses. In our benchmarks they match
   or outperform `torch.compile` and `jax.jit` in most comparisons
   ([technical report](https://mlapin.github.io/libsdca/report/)).
-- **Many losses:** Cross-entropy, the multiclass hinge (Crammer–Singer SVM [1]), the top-*k*
-  hinge and entropy losses [4, 5], the multilabel hinge [2] and cross-entropy, logit
-  distillation and proximal variants, with nonsmooth or smoothed hinges, and
-  `linear_cross_entropy` for a language-model head without its `(N, V)` logits
-  ([losses](docs/API.md#loss-definitions)).
-- **Many interfaces:** PyTorch modules and functions (with `torch.compile` support), JAX
-  functions for `jit`, `grad` and `vmap`, NumPy, a scikit-learn estimator, Rust, header-only
-  C++ and C, with shared loss definitions and interface-specific calling conventions
-  ([API reference](docs/API.md)).
+- **Multiclass, top-*k* and multilabel losses:** In addition to cross-entropy, the library
+  implements the multiclass hinge (Crammer–Singer SVM [1]), the top-*k* hinge and the top-*k*
+  cross-entropy [3, 4], the multilabel hinge [2] and cross-entropy, and logit distillation.
+  Each hinge has a nonsmooth and a smoothed form, and cross-entropy and distillation have
+  proximal variants ([loss definitions](docs/reference/losses.md)).
+- **PyTorch, JAX and native interfaces:** PyTorch modules and functions (with
+  `torch.compile` support), JAX functions for `jit`, `grad` and `vmap`, NumPy, a
+  scikit-learn estimator, Rust, header-only C++ and C share the loss definitions, and each
+  keeps the calling conventions of its language ([documentation](docs/README.md)).
 - **SDCA solver with a duality-gap guarantee:** SDCA trains linear and kernel classifiers
-  (multiclass, top-*k* and multilabel SVMs, softmax regression).
-  - When `status == "solved"`, the duality gap bounds the returned model’s objective
-    suboptimality under the relative stopping criterion ([results](docs/API.md#results)).
-  - Its steps use efficient projections onto the simplex and the top-*k* cone [3, 4], which
-    C++ also provides directly.
+  (multiclass, top-*k* and multilabel SVMs, softmax regression). When `status == "solved"`,
+  the duality gap bounds the suboptimality of the returned model
+  ([solver results](docs/reference/solver.md#results)).
 
 ## Installation
 
@@ -49,21 +47,47 @@ source .venv/bin/activate
 pip install 'libsdca[torch]'
 ```
 
-Then use the losses in place of the PyTorch ones:
+Try a confident two-class prediction on CPU. Class 0 leads by 20. Its cross-entropy
+gradient is approximately −2.061 × 10⁻⁹, small enough that subtracting 1 from its
+rounded `float32` probability gives zero.
 
-<!-- smoke: torch -->
 ```python
 import torch
-from libsdca.torch import CrossEntropyLoss, TopKHingeLoss
+from libsdca.torch import CrossEntropyLoss
 
-device = "cuda" if torch.cuda.is_available() else "cpu"
-logits = torch.randn(32, 5, device=device, requires_grad=True)
-targets = torch.randint(5, (32,), device=device)
-
-ce = CrossEntropyLoss()(logits, targets)       # replaces torch.nn.CrossEntropyLoss()
-hinge = TopKHingeLoss(k=2)(logits, targets)    # top-2 SVM loss
-(ce + hinge).backward()
+target = torch.tensor([0])
+losses = {"PyTorch": torch.nn.CrossEntropyLoss(), "libsdca": CrossEntropyLoss()}
+for name, loss in losses.items():
+    logits = torch.tensor([[0., -20.]], dtype=torch.float32, requires_grad=True)
+    loss(logits, target).backward()
+    print(f"{name}: {logits.grad[0, 0].item():.4g}")
 ```
+
+Expected gradients of the label on CPU in `float32`:
+
+```text
+PyTorch: 0             # lost: the float32 probability rounds to 1, so p - 1 = 0
+libsdca: -2.061e-09    # correct
+```
+
+[Explore the margin in Google Colab](https://colab.research.google.com/github/mlapin/libsdca/blob/master/examples/python/torch_ce_target_gradient.ipynb) or
+[run the example as a script](examples/python/torch_ce_target_gradient.py).
+
+### Colab notebooks
+
+Each notebook runs on a Colab CPU. Together they use every loss of `libsdca.torch`
+([details](examples/python/README.md#colab-notebooks)):
+
+| Notebook | Shows |
+| --- | --- |
+| [The gradient of a confident prediction](https://colab.research.google.com/github/mlapin/libsdca/blob/master/examples/python/torch_ce_target_gradient.ipynb) | Where the standard cross-entropy gradient rounds to zero |
+| [Six losses on MNIST](https://colab.research.google.com/github/mlapin/libsdca/blob/master/examples/python/mnist_losses.ipynb) | Cross-entropy, top-*k* cross-entropy, the multiclass and top-*k* hinges and proximal cross-entropy |
+| [Multilabel classification](https://colab.research.google.com/github/mlapin/libsdca/blob/master/examples/python/multilabel_losses.ipynb) | The multilabel cross-entropy and hinge on a tagging dataset, and the SDCA solver |
+| [Distillation on MNIST](https://colab.research.google.com/github/mlapin/libsdca/blob/master/examples/python/mnist_distillation.ipynb) | Distillation and proximal distillation from a teacher's logits |
+| [A language-model head without the logits](https://colab.research.google.com/github/mlapin/libsdca/blob/master/examples/python/lm_head_linear_cross_entropy.ipynb) | `linear_cross_entropy` on next-word prediction |
+| [Distillation at equality](https://colab.research.google.com/github/mlapin/libsdca/blob/master/examples/python/distillation_at_equality.ipynb) | The gradient of a student that already equals its teacher |
+| [Loss scaling in `float16`](https://colab.research.google.com/github/mlapin/libsdca/blob/master/examples/python/fp16_loss_scaling.ipynb) | Which small gradients loss scaling recovers |
+| [Grokking on addition modulo 31](https://colab.research.google.com/github/mlapin/libsdca/blob/master/examples/python/modular_addition_grokking.ipynb) | Accuracy and margin of cross-entropy and the smoothed hinge on modular addition |
 
 ### Other interfaces
 
@@ -73,7 +97,7 @@ options:
 | Interface | Install | Guide |
 | --- | --- | --- |
 | Python (NumPy) | `pip install libsdca` | [docs/PYTHON.md](docs/PYTHON.md) |
-| scikit-learn estimator | `pip install 'libsdca[sklearn]'` | [docs/PYTHON.md](docs/PYTHON.md#classifier) |
+| scikit-learn estimator | `pip install 'libsdca[sklearn]'` | [docs/PYTHON.md](docs/python/classifier.md) |
 | PyTorch losses | `pip install 'libsdca[torch]'` | [docs/TORCH.md](docs/TORCH.md) |
 | JAX losses (CPU) | `pip install 'libsdca[jax]'` | [docs/JAX.md](docs/JAX.md) |
 | JAX losses (Linux NVIDIA GPU) | `pip install 'libsdca[jax-cuda]'` | [docs/JAX.md](docs/JAX.md) |
@@ -112,17 +136,17 @@ CMake and BLAS options are in [DEPENDENCIES.md](DEPENDENCIES.md).
 - **Wheels:** Prebuilt for Linux `x86_64` (`manylinux_2_28`, OpenBLAS from the
   `scipy-openblas32` package, which `pip` installs with it) and macOS 11+ `arm64`
   (Accelerate); other platforms build from the sdist with a C++11 compiler and link
-  a system CBLAS when one is found ([BLAS](docs/API.md#blas)). The build uses `CC` and `CXX` when
+  a system CBLAS when one is found ([BLAS](docs/notes/blas.md)). The build uses `CC` and `CXX` when
   set, else the compiler of the Python installation, else `c++`, `g++` or `clang++` on `PATH`.
-- **GPU:** CUDA needs Linux, an NVIDIA GPU and a compatible driver. The PyTorch examples
+- **GPU:** CUDA needs Linux, an NVIDIA GPU and a compatible driver. The PyTorch training examples
   use CUDA when available; `jax-cuda` installs the CUDA 13 runtime (Python 3.11+, driver
   580+) and Triton. The fused kernels launch through jax-triton 0.5 on Python 3.12+,
   or a C++17 XLA FFI handler built on first use. NumPy, scikit-learn, Rust, C and C++ run on CPU.
 - **Compilers:** PyTorch and JAX compile their CPU kernels on first use, which needs a C++17
-  compiler and Python headers (`build-essential python3-dev` on Debian/Ubuntu,
+  compiler and, for PyTorch, Python headers (`build-essential python3-dev` on Debian/Ubuntu,
   `xcode-select --install` on macOS); without them PyTorch and JAX CPU calls run the same
   kernels in the prebuilt native library and PyTorch CUDA calls launch them through Python,
-  with a one-time warning ([build tools](docs/TORCH.md#build-tools)). uv-managed and conda
+  with a one-time warning ([build tools](docs/torch/backends.md#build-tools)). uv-managed and conda
   Pythons include headers.
 
 </details>
@@ -130,8 +154,25 @@ CMake and BLAS options are in [DEPENDENCIES.md](DEPENDENCIES.md).
 ## Quick start
 
 Each example uses cross-entropy and the top-2 hinge (top-2 SVM) loss with the default
-options; the PyTorch example is [above](#installation). The [API reference](docs/API.md) and
-the interface guides document every parameter and option.
+options. The [documentation](docs/README.md) covers every parameter and option.
+
+### PyTorch
+
+Use the loss modules with autograd on CPU or CUDA:
+
+<!-- smoke: torch -->
+```python
+import torch
+from libsdca.torch import CrossEntropyLoss, TopKHingeLoss
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+logits = torch.randn(32, 5, device=device, requires_grad=True)
+targets = torch.randint(5, (32,), device=device)
+
+ce = CrossEntropyLoss()(logits, targets)       # same arguments as torch.nn.CrossEntropyLoss()
+hinge = TopKHingeLoss(k=2)(logits, targets)    # top-2 SVM loss
+(ce + hinge).backward()
+```
 
 ### JAX
 
@@ -189,107 +230,43 @@ clf = SDCAClassifier("topk_hinge", k=2).fit(X, y)         # top-2 SVM
 print(clf.status_, clf.score(X, y))
 ```
 
-### Rust
+### Rust, C++ and C
 
-In a Cargo project (Rust 1.74+ and a C++11 compiler), run `cargo add libsdca`, save this as
-`src/main.rs`, and run `cargo run`:
+The [Rust](docs/RUST.md#quick-start), [C++](docs/CPP.md#quick-start) and
+[C](docs/C.md#quick-start) guides start with the same two losses. More examples are in
+[examples/](examples) and [rust/examples](rust/examples).
 
-<!-- smoke: rust -->
-```rust
-use libsdca::{Loss, Matrix, Solver};
+## Checking your gradients
 
-fn main() -> libsdca::Result<()> {
-    let x = Matrix::new(&[1.0, 0.0, 0.0, 1.0, -1.0, -1.0], 3, 2)?; // 3 examples, 2 features
-    let y = [0, 1, 2];
+`libsdca.torch.check_cross_entropy_gradient` compares the gradient of your cross-entropy
+loss on a batch of your logits with an accurate reference. It counts the entries that the
+loss rounds to zero. `check_loss` checks properties that the gradient of any loss must have,
+including a loss that you wrote by hand or compiled:
 
-    let model = Solver::new(Loss::cross_entropy()).fit(x, &y)?;
-    println!("{} {:?}", model.status(), model.predict(x)?);
+```python
+from libsdca.torch import check_cross_entropy_gradient, check_loss
 
-    let model = Solver::new(Loss::topk_hinge(2)).fit(x, &y)?; // top-2 SVM
-    println!("{} {:?}", model.status(), model.predict(x)?);
-    Ok(())
-}
+report = check_cross_entropy_gradient(logits, labels, criterion)  # your logits and loss
+print(report)                                       # lost entries by margin, errors in ulps
+check_loss(my_loss, strict=True)                    # AssertionError listing the failures
 ```
 
-### C++
-
-After the [CMake installation](#other-interfaces) (*C++ and C from source*), compile this as
-a C++11 program with the installed include directory and
-`-DBLAS_BUILTIN -pthread -fno-fast-math -ffp-contract=off` (or `-DBLAS_DEFAULT_LOCAL_HEADER`
-and a CBLAS such as `-lopenblas`; a CMake consumer is in
-[examples/cpp](examples/cpp)):
-
-<!-- smoke: cpp -->
-```cpp
-#include <utility>
-#include <vector>
-#include "sdca/solver.h"
-
-// Trains the objective it is given; solved is whether the gap reached tol.
-struct train {
-    bool& solved;
-    template <typename Objective>
-    void operator()(Objective objective) const {
-        double features[] = {1, 0, 0, 1, -1, -1};   // 3 examples, 2 features
-        double weights[6] = {}, dual[9] = {};       // weights (3, 2), dual (3, 3)
-        std::vector<int> labels = {0, 1, 2};
-        auto context = sdca::make_context(
-            sdca::make_input_feature(3, 2, features),
-            sdca::make_output_multiclass(labels.begin(), labels.end(), 3),
-            std::move(objective), weights, dual);
-        sdca::make_solver(context).solve();
-        solved = context.status == sdca::solver_status::solved;
-    }
-};
-
-int main() {
-    bool entropy = false, hinge = false;
-    sdca::visit_multiclass_objective<double, double>(
-        sdca::cross_entropy_objective(), train{entropy});            // cross-entropy
-    sdca::visit_multiclass_objective<double, double>(
-        sdca::topk_hinge_beta_objective(1.0, 2), train{hinge});      // top-2 hinge
-    return entropy && hinge ? 0 : 1;
-}
-```
-
-### C
-
-Build with `-DSDCA_BUILD_C_API=ON` as for C++ and link `libsdca_c` (a CMake consumer is in
-[examples/c](examples/c)); this program evaluates both losses and their gradients:
-
-<!-- smoke: c -->
-```c
-#include <stdint.h>
-#include "sdca/c_api.h"
-
-int main(void) {
-    const double scores[] = {0.3, -0.8, 1.2};
-    const int64_t label[] = {0};
-    double values[1], gradients[3];
-    struct sdca_loss loss = SDCA_LOSS_INIT(SDCA_LOSS_CROSS_ENTROPY);
-    struct sdca_execution execution = SDCA_EXECUTION_INIT;
-    struct sdca_targets targets = SDCA_TARGETS_INIT;  /* class labels */
-    targets.labels = label;
-    int status = sdca_loss_evaluate(&loss, &execution, SDCA_DTYPE_FLOAT64, 1, 3, scores,
-                                    &targets, values, gradients);
-    loss.kind = SDCA_LOSS_TOPK_HINGE_BETA;                /* top-2 SVM loss */
-    loss.k = 2;
-    status |= sdca_loss_evaluate(&loss, &execution, SDCA_DTYPE_FLOAT64, 1, 3, scores,
-                                 &targets, values, gradients);
-    return status != SDCA_OK;
-}
-```
-
-More examples: [examples/](examples) and [rust/examples](rust/examples).
+[Gradient checks](docs/torch/gradient-checks.md) explains both functions and how to read
+their reports, and [examples/python/gradient_checks/](examples/python/gradient_checks/README.md)
+uses them in a training loop. The script
+[`examples/python/accuracy_inputs.py`](examples/python/accuracy_inputs.py) prints more
+inputs where a standard formula loses the value, in PyTorch and JAX.
 
 ## Documentation
 
-An index of the guides is in [docs/](docs/README.md).
+The index of all pages is in [docs/](docs/README.md).
 
-- [API reference](docs/API.md): loss formulas, names across languages, options, precision,
-  results, threads, environment variables and known limits
-- Interface guides: [Python](docs/PYTHON.md), [PyTorch](docs/TORCH.md),
-  [JAX](docs/JAX.md), [Rust](docs/RUST.md), [C++](docs/CPP.md), [C](docs/C.md)
+- Interface guides: [PyTorch](docs/TORCH.md), [JAX](docs/JAX.md),
+  [Python](docs/PYTHON.md), [Rust](docs/RUST.md), [C++](docs/CPP.md), [C](docs/C.md)
+- Shared reference: [loss definitions](docs/reference/losses.md),
+  [solver options and results](docs/reference/solver.md),
+  [precision](docs/notes/precision.md), [masked classes](docs/notes/masked-classes.md) and
+  [known limits](docs/notes/limits.md)
 - [Benchmarks and numerical validation](benchmarks/README.md) (summary; the
   [technical report](https://mlapin.github.io/libsdca/report/) has the details)
 - [Dependencies](DEPENDENCIES.md), [contributing](CONTRIBUTING.md),
@@ -298,8 +275,8 @@ An index of the guides is in [docs/](docs/README.md).
 
 ## Citation
 
-If `libsdca` is useful in your research, please cite the TPAMI paper; the earlier papers
-introduce the top-*k* losses, and the technical report describes the library:
+If `libsdca` is useful in your research, please cite the TPAMI paper; the NeurIPS paper
+introduces the top-*k* SVM, and the technical report describes the library:
 
 ```bibtex
 @article{lapin2018analysis,
@@ -317,13 +294,6 @@ introduce the top-*k* losses, and the technical report describes the library:
   author    = {Lapin, Maksim and Hein, Matthias and Schiele, Bernt},
   booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
   year      = {2015}
-}
-
-@inproceedings{lapin2016loss,
-  title     = {Loss Functions for Top-k Error: Analysis and Insights},
-  author    = {Lapin, Maksim and Hein, Matthias and Schiele, Bernt},
-  booktitle = {IEEE Conference on Computer Vision and Pattern Recognition (CVPR)},
-  year      = {2016}
 }
 
 @misc{lapin2026libsdca,
@@ -344,15 +314,20 @@ The numbered citations above refer to:
    kernel-based vector machines. *JMLR*, 2001.
 2. K. Crammer and Y. Singer. A family of additive online algorithms for
    category ranking. *JMLR*, 2003.
-3. K. C. Kiwiel. Variable fixing algorithms for the continuous quadratic
-   knapsack problem. *JOTA*, 2008.
-4. M. Lapin, M. Hein and B. Schiele. Top-k multiclass SVM. *NeurIPS*, 2015.
-5. M. Lapin, M. Hein and B. Schiele. Loss functions for top-k error: analysis
+3. M. Lapin, M. Hein and B. Schiele. Top-k multiclass SVM. *NeurIPS*, 2015.
+4. M. Lapin, M. Hein and B. Schiele. Loss functions for top-k error: analysis
    and insights. *CVPR*, 2016.
-6. J. T. Barron, D. Gnanapragasam and M. Tschannen. A fix for softmax and
+5. J. T. Barron, D. Gnanapragasam and M. Tschannen. A fix for softmax and
    cross-entropy. arXiv:2610.31642, 2026.
-7. L. Prieto, M. Barsbey, P. A. M. Mediano and T. Birdal. Grokking at the edge of
+6. L. Prieto, M. Barsbey, P. A. M. Mediano and T. Birdal. Grokking at the edge of
    numerical stability. *ICLR*, 2025.
+
+## AI assistance
+
+`libsdca` was implemented with the help of AI coding agents. The losses and gradients are
+checked against high-precision references
+([technical report](https://mlapin.github.io/libsdca/report/)), and
+[CONTRIBUTING.md](CONTRIBUTING.md#tests-and-checks) describes the tests.
 
 ## License
 

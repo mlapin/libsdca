@@ -52,7 +52,7 @@ template <typename T>
 // Whether long double extends the precision and exponent range of double
 // (x87, binary128). Where it is double (Apple arm64, MSVC), the extended
 // retries have the range of double: tests beyond it expect an exception or
-// the documented tolerance instead (docs/API.md, Known limits).
+// the documented tolerance instead (docs/notes/limits.md).
 constexpr bool wide_long_double() {
   return std::numeric_limits<long double>::digits >= 64 &&
          std::numeric_limits<long double>::max_exponent > std::numeric_limits<double>::max_exponent;

@@ -1,6 +1,7 @@
 """JAX losses under jit, grad and vmap: the cross-entropies, top-k and hinge losses of class
 labels, the multilabel losses of boolean masks, and distillation_loss and
-proximal_distillation_loss of teacher logits.
+proximal_distillation_loss of teacher logits; and accurate drop-ins of jax.nn.log_softmax and
+softmax (_jax_softmax).
 
 backend="auto" (and its synonym "kernel") runs libsdca's kernels through one XLA FFI target
 (the CPU handler built on first use, the Triton kernels on CUDA; without the CPU handler the
@@ -27,16 +28,19 @@ from . import _jax_ops as _ops
 from ._composed import loss as _composed_loss
 from ._composed import xp_jax
 from ._composed._losses import WIDE_DISTILLATION_CLASSES
+from ._jax_softmax import log_softmax, softmax
 
 __all__ = [
     "cross_entropy",
     "distillation_loss",
     "explain_backend",
+    "log_softmax",
     "multiclass_hinge_loss",
     "multilabel_cross_entropy",
     "multilabel_hinge_loss",
     "proximal_cross_entropy",
     "proximal_distillation_loss",
+    "softmax",
     "topk_cross_entropy",
     "topk_hinge_loss",
 ]
@@ -259,7 +263,7 @@ def cross_entropy(
 
     Args:
         logits: Floating-point scores with the class axis (at least two classes); a score
-            of -inf masks its class (docs/API.md, Masked classes).
+            of -inf masks its class (docs/notes/masked-classes.md).
         target: Integer class labels of logits.shape without axis (any integer dtype), or
             floating-point class probabilities of logits.shape. Boolean masks are the
             targets of multilabel_cross_entropy (TypeError here).
@@ -282,7 +286,8 @@ def cross_entropy(
 
     Raises:
         TypeError, ValueError: For invalid inputs or options. Invalid logit rows give NaN.
-        IndexError: For labels outside the classes in synchronous CPU calls.
+        IndexError: For labels outside the classes in CPU calls. XLA can report it as a
+            ValueError or a JaxRuntimeError instead.
         NotImplementedError: For backend "auto" or "kernel" where no kernel computes the call.
     """
     call = _bind(
@@ -494,7 +499,7 @@ def distillation_loss(
         teacher: Floating-point logits of the same shape; a different dtype is promoted
             with the student's. A logit of -inf in both masks the class, one in the
             teacher alone is teacher probability zero and one in the student alone gives
-            the loss +inf (docs/API.md, Masked classes).
+            the loss +inf (docs/notes/masked-classes.md).
         temperature: T, a static number, finite and positive.
         reduction: "none", "sum" or "mean".
         axis: Class axis of the logits.
@@ -577,7 +582,11 @@ def explain_backend(
         ValueError, NotImplementedError: For calls the loss rejects.
     """
     if loss not in _LOSSES:
-        raise TypeError(f"{loss!r} is not a libsdca.jax loss function")
+        raise TypeError(
+            f"{loss!r} is not a libsdca.jax loss function: pass the loss itself with the "
+            "call's arguments, e.g. explain_backend(cross_entropy, logits, target, "
+            "reduction='sum'), not a wrapper (lambda, functools.partial, compiled function)"
+        )
     taken: list[tuple[str, str]] = []
     token = _TAKEN.set(taken)
     try:

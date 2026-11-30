@@ -2,7 +2,7 @@
 #define SDCA_SOLVER_DUALS_H
 
 // A caller's dual variables (n, m), row-major, for a warm start: feasibility for a training
-// objective to the tolerances of docs/API.md, the label entry that makes a single-label row
+// objective up to rounding, the label entry that makes a single-label row
 // sum to zero as stored, and the weights W = center + A' X of the evaluation.
 
 #include <algorithm>

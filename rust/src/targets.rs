@@ -42,7 +42,7 @@ pub enum Targets<'a, T> {
     SetSlices(&'a [&'a [usize]]),
     /// Target distributions (n, num_classes): finite, nonnegative rows, such
     /// as the softmax of a teacher; for training they sum to one within
-    /// the rounding of a row normalized in `T` (gamma_{m+1}), and the library
+    /// the rounding of a row normalized in `T`, and the library
     /// renormalizes them.
     Probabilities(Matrix<'a, T>),
     /// Teacher logits of the shape of the logits.
@@ -186,7 +186,7 @@ impl<T> Native<'_, T> {
 }
 
 /// What the targets go with: the logits of a loss evaluation, whose size checks
-/// say what PyTorch says (docs/API.md, Errors: one text per error), or the
+/// say what PyTorch says (docs/reference/errors.md: one text per error), or the
 /// examples of a fit or a coordinate step.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Rows {

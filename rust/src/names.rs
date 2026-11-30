@@ -107,7 +107,7 @@ named! {
     /// losses. The entropy losses update every class of every example and take
     /// `Auto` only (another value is an [`crate::Error::InvalidArgument`]).
     /// Every evaluation covers every example, so [`Status::Solved`] means the
-    /// same in every mode. See "Shrinking" in docs/API.md.
+    /// same in every mode. See docs/reference/solver.md, Shrinking.
     ///
     /// ```
     /// use libsdca::Shrinking;

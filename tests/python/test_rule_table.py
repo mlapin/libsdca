@@ -7,7 +7,7 @@ and dtype. A row's loss and gradient match the table: its exact entries (zeros w
 sign, infinities, NaN, where the rule fixes them: Row.exact) by bytes, the others within
 TOLERANCE of the references (COMPOSED_TOLERANCE for the composed backends, whose JAX calls
 are jitted); a row with same_as gives the bytes of that row. The reports of invalid
-rows follow docs/API.md (Errors): the C ABI's code, count, first row and message, one
+rows follow docs/reference/errors.md: the C ABI's code, count, first row and message, one
 InvalidRowsWarning per NumPy call with the C ABI's message, Rust's report, the C++ kernel's
 result, sdca/loss.h's exception, the frameworks' silence; check_rows refuses the call before
 writing, with the same message. Each call of ERRORS gives the text of rule_table.CANONICAL in
@@ -550,7 +550,7 @@ FRAMEWORKS = ("torch", "jax", "torch_composed", "jax_composed")
 FINDINGS = {
     "jax_composed_flushed_negative_zero": Finding(
         "backend='composed' in JAX gives +0.0 for the label's entry of bfloat16 [0, -100, -100], "
-        "-7.4e-44 in float32 work: XLA flushes that subnormal (docs/API.md, Known limits), so "
+        "-7.4e-44 in float32 work: XLA flushes that subnormal (docs/notes/limits.md), so "
         "its sign is lost before the bfloat16 storage, where the kernels keep -0.0.",
         ("storage-zero-bfloat16",),
         ("jax_composed",),
@@ -823,8 +823,8 @@ def _torch_composed(z: np.ndarray, dtype: str, label: int, **options: Any) -> An
 
 
 def test_composed_16bit_negative_zero() -> None:
-    # docs/API.md (Signed zeros): a negative entry that rounds to zero only in float16 storage
-    # stays -0.0, as the kernels give it.
+    # docs/notes/masked-classes.md (Signed zeros): a negative entry that rounds to zero only in
+    # float16 storage stays -0.0, as the kernels give it.
     _, grad = _torch_composed(np.array([[0.0, -20.0, -20.0]]), "float16", 0)
     assert np.signbit(grad[0, 0]), grad
 
@@ -839,7 +839,7 @@ def test_finding_jax_composed_flushed_negative_zero() -> None:
 
 
 def test_composed_zero_weight_masked_label() -> None:
-    # docs/API.md (Masked classes): a masked label of class weight 0 is an invalid row.
+    # docs/notes/masked-classes.md: a masked label of class weight 0 is an invalid row.
     torch = pytest.importorskip("torch")
     weight = torch.tensor([0.0, 1.0, 1.0], dtype=torch.float64)
     value, grad = _torch_composed(np.array([[-np.inf, 1.0, 0.5]]), "float64", 0, weight=weight)

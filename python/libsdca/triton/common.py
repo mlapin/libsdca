@@ -301,6 +301,8 @@ class Builder:
         }
         writes = tuple(k for k, v in args.items() if isinstance(v, Ref) and v.name in mine)
         meta["num_warps"] = warps
+        if options is not None and "enable_fp_fusion" in options:
+            meta.setdefault("enable_fp_fusion", FP_FUSION)
         self.launches.append(
             Launch(kernel, grid, tuple(args.items()), tuple(sorted(meta.items())), writes, state)
         )
@@ -318,6 +320,13 @@ class Builder:
 
             reduce.add(self, partials=self.partials)
         return Plan(tuple(self.arrays), tuple(self.launches))
+
+
+# Whether Triton may contract a multiply and an add into one FMA (enable_fp_fusion). Every
+# launch sets it: Triton 3.9 warns on each process's first launch that leaves it to the
+# default, and Triton 3.10 turns that default from on to off. The FMAs the numerics rely on are
+# written as tl.fma; this switch only covers the other products and sums.
+FP_FUSION = True
 
 
 @functools.cache

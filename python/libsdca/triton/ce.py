@@ -220,6 +220,8 @@ _CHUNK_BACKWARD = (2048, 4)
 # 1% of lanes per class almost every 2048-lane chunk does. Half-width chunks leave more of
 # the row on the float32 path (ordinary label and 16-bit chunks keep _CHUNK_BACKWARD).
 _CHUNK_REFINE = (1024, 4)
+_PART_POLICY = tl.constexpr("")
+_LABEL_PARTS = _PARTS
 _LABEL_PART = tl.constexpr(5)  # competitors' maximum, sum exp(z - maximum), invalid, gap, mass
 _LOG2E = tl.constexpr(1.4426950408889634)
 _LEAN_MAX = tl.constexpr(2.0**100)  # |chunk maximum| of ordinary chunks
@@ -277,26 +279,45 @@ def _label_chunk(z, k, y, W, wbase, valid, LEAN: tl.constexpr, GAP: tl.constexpr
 
 @triton.jit(do_not_specialize=["GROUP"])
 def _label_partial(Z, Y, W, P, GROUP, C: tl.constexpr, B: tl.constexpr, CHUNKS: tl.constexpr,
-                   GAP: tl.constexpr, MASS: tl.constexpr, SZ: tl.constexpr):  # fmt: skip
+                   GAP: tl.constexpr, MASS: tl.constexpr, SZ: tl.constexpr,
+                   TAIL: tl.constexpr = 0):  # fmt: skip
     """A label row chunk's competitors: their maximum m, sum exp(z - m), whether the chunk is
     not ordinary (marking its row), and with GAP sum w_j (m - z_j) and sum w_j (class weights
-    with MASS, else 1 per competitor)."""
-    row, block = rows.place(CHUNKS)
+    with MASS, else 1 per competitor). TAIL: the row's last chunk holds at most TAIL window
+    positions, and the program of the chunk before it also takes them on a tile of TAIL
+    lanes (rows x (CHUNKS - 1) programs)."""
+    if TAIL:
+        row, block = rows.place(CHUNKS - 1)
+    else:
+        row, block = rows.place(CHUNKS)
     shift, shared = rows.shared_shift(Z, Z, row, SZ, SZ)
+    _label_block(Z, Y, W, P, GROUP, row, block, block, shift, shared, C, B, CHUNKS, GAP, MASS,
+                 SZ)  # fmt: skip
+    if TAIL:
+        if block == CHUNKS - 2:
+            _label_block(Z, Y, W, P, GROUP, row, (CHUNKS - 1) * (B // TAIL), CHUNKS - 1, shift, shared,
+                         C, TAIL, CHUNKS, GAP, MASS, SZ)  # fmt: skip
+
+
+@triton.jit
+def _label_block(Z, Y, W, P, GROUP, row, block, slot, shift, shared, C: tl.constexpr,
+                 B: tl.constexpr, CHUNKS: tl.constexpr, GAP: tl.constexpr, MASS: tl.constexpr,
+                 SZ: tl.constexpr):  # fmt: skip
+    """_label_partial of window block `block` (B lanes) into partial slot `slot`."""
     j, k, valid, inside = rows.span(block, shift, shared, B, C)
     y = tl.minimum(tl.maximum(tl.load(Y + row + tl.arange(0, 1)).to(tl.int64), 0), C - 1)
     first = block * B - shift
     label = (y >= first) & (y < first + B)
     wbase = (row // GROUP) * C
     if inside & ~tl.reshape(label, ()):
-        z = rows.load(Z, row, j, shift, valid, SZ, False).to(tl.float32)
+        z = rows.load(Z, row, j, shift, valid, SZ, False, POLICY=_PART_POLICY).to(tl.float32)
         m, total, invalid, gap, mass = _label_chunk(z, k, y[:, None], W, wbase, valid, True,
                                                     GAP, MASS)  # fmt: skip
     else:
-        z = rows.load(Z, row, j, shift, valid, SZ, True).to(tl.float32)
+        z = rows.load(Z, row, j, shift, valid, SZ, True, POLICY=_PART_POLICY).to(tl.float32)
         m, total, invalid, gap, mass = _label_chunk(z, k, y[:, None], W, wbase, valid, False,
                                                     GAP, MASS)  # fmt: skip
-    out = doubles(P) + (row * CHUNKS + block) * _LABEL_PART + tl.arange(0, 1)
+    out = doubles(P) + (row * CHUNKS + slot) * _LABEL_PART + tl.arange(0, 1)
     tl.store(out, m.to(tl.float64))
     tl.store(out + 1, total)
     tl.store(out + 2, invalid.to(tl.float64))
@@ -2072,7 +2093,25 @@ def _lane_dims(call: Call) -> tuple[int, int, int, int, bool]:
 _PARTIAL_PROGRAMS = 2048
 
 
-def _partial(call: Call) -> bool:
+# A row's last chunk of at most _TAIL_MAX window positions is taken by the program of the
+# chunk before it, on a tile of that many lanes (no program for a nearly empty chunk).
+_TAIL_MAX = 0
+
+
+def _tail(c: int, width: int, chunks: int) -> int:
+    """The lanes of a folded last chunk (_label_partial TAIL), else 0."""
+    if chunks < 2:
+        return 0
+    last = c + rows.SLACK - (chunks - 1) * width  # window positions it may hold
+    lanes = max(16, pow2(last))
+    return lanes if lanes <= _TAIL_MAX and width % lanes == 0 else 0
+
+
+_MERGE_STREAM = 2048
+_MERGE_PARTIAL = False
+
+
+def _partial(call: Call, wide: bool = False) -> bool:
     """Whether a label row kernel sums its values for the reduction itself (one group, float32
     work: partial sums of float32-range values cannot overflow float64)."""
     return (
@@ -2081,7 +2120,7 @@ def _partial(call: Call) -> bool:
         and call.fp32
         and call.reduction_rows in (0, call.n)
         # Wider rows: the persistent loop slows the one-row programs.
-        and call.c <= _lane_max(call)
+        and (wide or call.c <= _lane_max(call))
     )
 
 
@@ -2121,16 +2160,17 @@ def _chunked_plan(
     """Rows of more than the register width: chunk partials, a per-row merge (with the values),
     and the chunked backward when a gradient is wanted."""
     n = call.n
-    width, warps = _PARTS
+    width, warps = _LABEL_PARTS if target == 0 else _PARTS
     width = _chunk_width(call, width)
     chunks = row_chunks(call.c, width)
     partial = b.array("P", (n, chunks, 5 if target == 0 else 7), "float64")
     part = dict(args, P=partial)
     if target == 0:
         gap = call.smoothed and call.values
+        tail = _tail(call.c, width, chunks)
         b.launch(
-            _label_partial, (n * chunks,), part, warps, C=call.c, B=width, CHUNKS=chunks,
-            GAP=gap, MASS=gap and call.weighted, SZ=call.sz,
+            _label_partial, (n * (chunks - (tail > 0)),), part, warps, C=call.c, B=width,
+            CHUNKS=chunks, GAP=gap, MASS=gap and call.weighted, SZ=call.sz, TAIL=tail,
         )  # fmt: skip
     else:
         b.launch(
@@ -2140,10 +2180,11 @@ def _chunked_plan(
     args["S"] = b.stats(columns)
     merge = dict(args, P=partial, G=args["Z"])
     grid = (n,)
-    if target == 0 and _partial(call):
+    if target == 0 and (_partial(call) or (_MERGE_PARTIAL and _partial(call, wide=True))):
         grid = _partials(b, merge, flags, n)
     b.launch(
-        kernel, grid, merge, _MASK_ROW[1] if call.mask else 1, B=width, ROWS=1,
+        kernel, grid, merge, _MASK_ROW[1] if call.mask else 1,
+        B=min(width, _MERGE_STREAM) if target == 0 else width, ROWS=1,
         CHUNKS=chunks, CP=pow2(chunks),
         **dict(flags, STATS=True, GRAD=False),
     )  # fmt: skip

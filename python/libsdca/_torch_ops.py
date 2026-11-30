@@ -41,6 +41,10 @@ _lib = torch.library.Library("libsdca", "FRAGMENT")
 _lib.define(f"loss(Tensor scores, Tensor target, {_ROW_ARGS}) -> (Tensor, Tensor)")
 _lib.define(f"loss_(Tensor(a!) scores, Tensor target, {_ROW_ARGS}) -> Tensor")
 _lib.define("reduce_rows(Tensor values, Tensor? terms, ScalarType dtype, int reduction) -> Tensor")
+# The gradient of a compiled backward that may reuse the scores (loss's with values=False). The
+# graph holds overwrite=False; Inductor's lowering (_lowering) sets it where nothing else can
+# read the scores afterwards, and the gradient is then written over them and returned as them.
+_lib.define(f"gradient(Tensor scores, Tensor target, {_ROW_ARGS}, bool overwrite=False) -> Tensor")
 # The CUDA forward of the extension's apply: the values or their reduction (value dtype), a
 # mean's divisor of label weights and the statistics its gradient reads (both else empty).
 _lib.define(
@@ -78,9 +82,47 @@ def _reduce_fake(
     return values.new_empty(values.shape[:-1], dtype=dtype)
 
 
+def _gradient_fake(scores: torch.Tensor, *args: Any, **kwargs: Any) -> torch.Tensor:
+    return scores.new_empty(scores.shape)
+
+
+def _gradient(
+    scores: torch.Tensor,
+    target: torch.Tensor,
+    weight: torch.Tensor | None,
+    row_upstream: torch.Tensor | None,
+    kind: int,
+    k: int,
+    gamma: float,
+    temperature: float,
+    label_smoothing: float,
+    ignore_index: int,
+    ignore: bool,
+    precision: int,
+    upstream: float,
+    values: bool,
+    grad: bool,
+    divisor: torch.Tensor | None = None,
+    stats: torch.Tensor | None = None,
+    overwrite: bool = False,
+) -> torch.Tensor:
+    args = (
+        target, weight, row_upstream, kind, k, gamma, temperature, label_smoothing,
+        ignore_index, ignore, precision, upstream, values, grad, divisor, stats,
+    )  # fmt: skip
+    # The fake output is contiguous. A backward that keeps its graph (retain_graph,
+    # create_graph) can read the scores again.
+    if overwrite and scores.is_contiguous() and not torch.is_grad_enabled() and not _keeps_graph():
+        torch.ops.libsdca.loss_(scores, *args)
+        return scores
+    return torch.ops.libsdca.loss(scores, *args)[1]
+
+
 _lib.impl("reduce_rows", _reduce_fake, "Meta")
 _lib.impl("loss", _loss_fake, "Meta")
 _lib.impl("loss_", _loss_inplace_fake, "Meta")
+_lib.impl("gradient", _gradient_fake, "Meta")
+_lib.impl("gradient", _gradient, "CompositeExplicitAutograd")
 
 
 def _cpu_build() -> _extensions.Build:
@@ -206,9 +248,27 @@ def _cpu_reason(dtype: torch.dtype, kind: int) -> str | None:
 def kernels(
     device: torch.device, dtype: torch.dtype, n: int, classes: int, kind: int, k: int
 ) -> str | None:
-    # CUDA coverage depends on a row limit. Keep the batch size out of the constant probe.
-    probe_rows = _f.CUDA_MAX_ROWS + 1 if device.type == "cuda" and n > _f.CUDA_MAX_ROWS else 1
-    return _kernel_reason(device, dtype, probe_rows, classes, kind, k)
+    # The probe is a Dynamo constant (assume_constant_result), so its arguments must be
+    # Python constants, while n and classes are symbolic under dynamic shapes (dynamic=True,
+    # or a recompile after a shape change). The CPU kernels take any size. CUDA coverage
+    # depends on a row limit (a comparison guard keeps the batch size symbolic) and on the
+    # class count. k can be symbolic too (k=z.shape[1] - 1); the CPU kernels take any k and
+    # the compiled CUDA probe below a fixed one, so the probe never receives it.
+    if device.type == "cpu":
+        return _kernel_reason(device, dtype, 1, 2, kind, 1)
+    probe_rows = _f.CUDA_MAX_ROWS + 1 if n > _f.CUDA_MAX_ROWS else 1
+    if not is_compiling():
+        return _kernel_reason(device, dtype, probe_rows, classes, kind, k)
+    # While compiling (Dynamo cannot tell a symbolic class count from a static one here), the
+    # availability of the kernels stays a constant, probed at a class count they take; their
+    # coverage of this count is a few comparisons of it, which Dynamo traces as guards
+    # (triton/common.covers and the families' covers).
+    reason = _kernel_reason(device, dtype, probe_rows, 2, kind, 1)
+    if reason is not None or device.type != "cuda":
+        return reason
+    from .triton import launch_torch
+
+    return launch_torch.covers(kind, k, probe_rows, classes, dtype)
 
 
 @torch.compiler.assume_constant_result
@@ -412,8 +472,10 @@ def _weighted_gradient(
     reduction: int,
     upstream: torch.Tensor,
     groups: int = 0,
+    overwrite: bool = False,
 ) -> torch.Tensor:
-    """Apply the actual cotangent before rounding the row gradient into the logits' dtype."""
+    """Apply the actual cotangent before rounding the row gradient into the logits' dtype
+    (overwrite: as in gradient)."""
     n = scores.shape[0]
     factor = upstream.to(torch.float64)
     if reduction == REDUCTIONS["mean"]:
@@ -430,8 +492,7 @@ def _weighted_gradient(
     scale, factors = row_scale(factor, n)
     if _transformed() and factors is not None:
         return _RowPullback.apply(scores, target, weight, factors, rows)
-    _, gradient = torch.ops.libsdca.loss(scores, target, weight, factors, *rows, scale, False, True)
-    return gradient
+    return gradient(scores, target, weight, factors, rows, scale, overwrite=overwrite)
 
 
 class _Guard(torch.autograd.Function):
@@ -485,6 +546,112 @@ def _transformed() -> bool:
     return _ACTIVE is not None and bool(_ACTIVE())
 
 
+def _storage(node: torch.fx.Node) -> int | None:
+    """The storage of a graph node's tensor (as Inductor's reinplacing identifies it), 0 for
+    a node of no tensor, None for a tensor of unknown storage."""
+    value = node.meta.get("val")
+    if not isinstance(value, torch.Tensor):
+        return 0
+    if not torch._C._has_storage(value):
+        return None
+    return value.untyped_storage()._cdata
+
+
+def _dead_scores(node: torch.fx.Node, donated: Any, inputs: dict[str, Any]) -> bool:
+    """Whether Inductor may write the gradient of a libsdca::gradient node over its scores:
+    a backward input that AOTAutograd donates (no forward input or output and no backward
+    output shares its storage), read by this node alone, sharing its storage with no other
+    input, and the gradient reaches no graph output (also through views)."""
+    scores = node.args[0]
+    if not isinstance(scores, torch.fx.Node) or scores.op != "placeholder":
+        return False
+    if list(scores.users) != [node] or not isinstance(inputs.get(str(scores.target)), donated):
+        return False
+    storage = _storage(scores)
+    if not storage:
+        return False
+    for other in node.graph.nodes:
+        if other.op == "placeholder" and other is not scores and _storage(other) in (storage, None):
+            return False
+    pending = [node]
+    while pending:
+        for user in pending.pop().users:
+            if user.op == "output":
+                return False
+            if getattr(user.target, "is_view", False):
+                pending.append(user)
+    return True
+
+
+@functools.cache
+def _lowering() -> bool:
+    """Register the Inductor lowering of libsdca::gradient, once: Inductor's fallback to the
+    operator, with overwrite where _dead_scores holds. Whether it is registered (False where
+    this PyTorch has no donated backward buffers: the gradient is then a new tensor)."""
+    try:
+        from torch._inductor import ir, lowering
+        from torch._inductor.virtualized import V
+    except ImportError:
+        return False
+    donated = getattr(ir, "DonatedBuffer", None)
+    if donated is None:
+        return False
+    op = torch.ops.libsdca.gradient.default
+    try:  # The layout constraint Inductor gives a custom operator without a lowering.
+        from torch._library.utils import get_layout_constraint_tag
+
+        tag = get_layout_constraint_tag(op, with_default=True)
+        constraint = lowering.tag_to_layout_constraint(tag)
+        if constraint is not None:
+            lowering.add_layout_constraint(op, constraint)
+    except (ImportError, AttributeError):
+        pass
+    names = [argument.name for argument in op._schema.arguments]
+    fallback = lowering.fallback_handler(op, add_to_fallback_set=False)
+
+    def lower(*args: Any, **kwargs: Any) -> Any:
+        given = {**dict(zip(names[: len(args)], args, strict=True)), **kwargs}
+        graph = V.graph
+        try:
+            given["overwrite"] = _dead_scores(
+                graph.current_node, donated, graph.graph_inputs_original
+            )
+        except Exception:  # Another Inductor: the separate gradient.
+            given["overwrite"] = False
+        return fallback(*(given.get(name) for name in names))
+
+    lowering.register_lowering(op, type_promotion_kind=None)(lower)
+    return True
+
+
+@torch.compiler.assume_constant_result
+def _register_lowering() -> bool:
+    try:
+        return _lowering()
+    except Exception:  # A changed Inductor keeps the separate gradient.
+        return False
+
+
+def gradient(
+    scores: torch.Tensor,
+    target: torch.Tensor,
+    weight: torch.Tensor | None,
+    row_upstream: torch.Tensor | None,
+    rows: Rows,
+    upstream: float,
+    divisor: torch.Tensor | None = None,
+    stats: torch.Tensor | None = None,
+    overwrite: bool = False,
+) -> torch.Tensor:
+    """The gradient of a backward (libsdca::loss's). With overwrite, a graph that Inductor
+    compiles writes it over the scores where Inductor finds that nothing else can read them
+    (other compilers keep a separate gradient)."""
+    args = (scores, target, weight, row_upstream, *rows, upstream, False, True, divisor, stats)
+    if overwrite and is_compiling() and not _transformed() and _register_lowering():
+        return torch.ops.libsdca.gradient(*args)
+    return torch.ops.libsdca.loss(*args)[1]
+
+
 class CudaLoss(torch.autograd.Function):
     """Reduced CUDA losses whose backward reads the original rows and their statistics."""
 
@@ -496,6 +663,7 @@ class CudaLoss(torch.autograd.Function):
         weight: torch.Tensor | None,
         rows: Rows,
         reduction: int,
+        overwrite: bool = False,
     ) -> torch.Tensor:
         mean = reduction == REDUCTIONS["mean"]
         value, total, stats = torch.ops.libsdca.forward(
@@ -503,7 +671,7 @@ class CudaLoss(torch.autograd.Function):
         )
         denominator = total if total.numel() else None
         ctx.save_for_backward(scores, target, weight, denominator, stats)
-        ctx.rows = rows
+        ctx.rows, ctx.overwrite = rows, overwrite
         ctx.row_mean = mean and denominator is None
         return value
 
@@ -518,19 +686,18 @@ class CudaLoss(torch.autograd.Function):
             # row-mean scale in the existing tensor cotangent, at the kernel's precision.
             factor = upstream.to(torch.float64) * scale
             scale = 1.0
-        _, gradient = torch.ops.libsdca.loss(
+        out = gradient(
             scores,
             target,
             weight,
             factor.contiguous(),
-            *ctx.rows,
+            ctx.rows,
             scale,
-            False,
-            True,
             divisor,
             stats if stats.numel() else None,
+            ctx.overwrite,
         )
-        return guard(gradient, upstream, scores), None, None, None, None
+        return guard(out, upstream, scores), None, None, None, None, None
 
 
 class Loss(torch.autograd.Function):
@@ -546,6 +713,7 @@ class Loss(torch.autograd.Function):
         grad: bool,
         reuse: bool = False,
         groups: int = 0,
+        overwrite: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if scores.is_cuda or (scores.dtype in HALF and (is_compiling() or _transformed())):
             # Checking a CUDA cotangent would wait on the device. In a transform
@@ -557,7 +725,8 @@ class Loss(torch.autograd.Function):
     def setup_context(ctx: Any, inputs: tuple[Any, ...], output: tuple[torch.Tensor, ...]) -> None:
         ctx.mark_non_differentiable(output[1])
         ctx.set_materialize_grads(False)
-        scores, target, weight, rows, reduction, _, ctx.reuse, ctx.groups = inputs
+        scores, target, weight, rows, reduction, _, ctx.reuse, ctx.groups, *rest = inputs
+        ctx.overwrite, ctx.arity = bool(rest and rest[0]), len(inputs)
         ctx.dtype, ctx.reduction = scores.dtype, reduction
         ctx.rows = rows if scores.is_cuda or scores.dtype in HALF else None
         # A non-unit cotangent can revive a tail that would round to zero in
@@ -600,13 +769,13 @@ class Loss(torch.autograd.Function):
         elif ctx.rows is not None:
             scores, target, weight = operands
             out = _weighted_gradient(
-                scores, target, weight, ctx.rows, ctx.reduction, upstream, ctx.groups
+                scores, target, weight, ctx.rows, ctx.reduction, upstream, ctx.groups, ctx.overwrite
             )
         else:
             if ctx.groups:
                 upstream = upstream.repeat_interleave(gradient.shape[0] // ctx.groups)
             out = scaled(gradient, upstream, ctx.dtype, ctx.reuse)
-        return guard(out, upstream, *operands[:1]), None, None, None, None, None, None, None
+        return guard(out, upstream, *operands[:1]), *(None,) * (ctx.arity - 1)
 
     @staticmethod
     def vmap(  # pyright: ignore[reportIncompatibleMethodOverride]
@@ -620,6 +789,7 @@ class Loss(torch.autograd.Function):
         grad: bool,
         reuse: bool = False,
         groups: int = 0,
+        overwrite: bool = False,
     ) -> tuple[tuple[torch.Tensor, torch.Tensor], tuple[int, int]]:
         if in_dims[2] is not None:
             raise NotImplementedError("libsdca: class weights cannot be mapped (vmap)")

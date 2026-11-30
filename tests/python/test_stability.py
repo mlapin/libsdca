@@ -35,7 +35,7 @@ operations) carry the cuda marker.
 Tolerances (eps: the dtype's machine epsilon 2^(1 - p), u = eps / 2 its unit roundoff, eta
 its smallest subnormal, tiny its smallest normal):
 
-- ULPS (8, the documented accuracy of cross-entropy, docs/API.md, Known limits) and BUDGET
+- ULPS (8, the documented accuracy of cross-entropy, docs/notes/limits.md) and BUDGET
   (64, the documented bound of every loss, conformance/contract.py): |x^ - x| <= K (eps_out
   |x| + eps_work a) + eta_out, a the documented allowance of the entry: 0 for cross-entropy,
   the hinge margins' 1 + spread (over gamma for the smoothed gradients), the proximal
@@ -48,7 +48,7 @@ its smallest subnormal, tiny its smallest normal):
   u_work <= u_out: at most C u_out sum_j |g_j| in all. A collapsed row misses it by
   sum_j |g^_j| / 2. Rows whose targets the work rounds add ULPS eps_work sum_j a_j.
 
-Documented flushes (docs/API.md, Known limits): XLA flushes subnormal inputs and outputs, so
+Documented flushes (docs/notes/limits.md): XLA flushes subnormal inputs and outputs, so
 JAX results may be 0 where the exact value is below the output dtype's smallest normal; the
 proximal losses return 0 below the work's smallest normal. ZERO_SUM then adds C times that
 smallest normal. The rows near finfo.max keep the label on top and their scores at most

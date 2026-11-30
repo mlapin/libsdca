@@ -226,7 +226,7 @@ def gaussian(loss: Loss, dtype: str) -> Case:
 
 
 def limits(loss: Loss, dtype: str) -> Case:
-    """Extreme-spread rows (docs/API.md, Known limits) whose margins exceed working precision:
+    """Extreme-spread rows (docs/notes/limits.md) whose margins exceed working precision:
     [max, max/2, -max/2, 0] (float32 max) and [1e30, -1e30, 0, 1], with the label (or the
     positives) first, then second."""
     big = FINFO["float32"][2]

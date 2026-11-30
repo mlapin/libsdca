@@ -1,4 +1,4 @@
-"""The losses of docs/API.md on (rows, classes) logits of any namespace, per row.
+"""The losses of docs/reference/losses.md on (rows, classes) logits of any namespace, per row.
 
 Cross-entropy and the nonsmooth hinges are expressions the framework differentiates at any
 order. Cross-entropy is formed as the kernels form it (include/sdca/loss/ce.h): the loss
@@ -89,8 +89,8 @@ def _attach(xp: Namespace, value: Array, z: Array, gradient: Array, valid: Array
 
 def _infinite(xp: Namespace, z: Array, gradient: Array, limit: Array, value: Array) -> Array:
     """value (rows,), but +inf with the attached gradient at the rows limit (rows, 1): a masked
-    label, positive class or student class of teacher probability (docs/API.md, Masked
-    classes)."""
+    label, positive class or student class of teacher probability
+    (docs/notes/masked-classes.md)."""
     g = xp.stop(xp.where(limit, gradient, 0.0))
     infinite = xp.attach(xp.stop(xp.full_like(value, _INF)), z, g)
     return xp.where(limit[:, 0], infinite, value)

@@ -448,7 +448,7 @@ class CudaTests:
         torch.testing.assert_close(gradient[2::4], expected[2::4].float(), rtol=4e-6, atol=0)
         torch.testing.assert_close(gradient[3::4], expected[3::4].float(), rtol=4e-6, atol=0)
         # Rows 0::4 and 1::4 have a negative class at the maximum: their float32 pass is final
-        # (public's normwise rule, docs/API.md known limits: 64 eps of the row's largest
+        # (public's normwise rule, docs/notes/limits.md: 64 eps of the row's largest
         # entry). Row 1's first positive sits within 1e-7 of its target 1 / 32: p - 1/32 =
         # 1.2e-9, below one float32 rounding of p (up to 9e-10). Each entry is held to 64 eps
         # of its terms |up| (p_j + t_j), at most the row's largest entry, not of itself.
@@ -479,7 +479,7 @@ class CudaTests:
         (gradient,) = torch.autograd.grad(values.sum(), z)
         p = z.detach().double().softmax(1)[:, 1]
         # The maximum is a negative class (z[:, 0]): the float32 pass is final, within 64 eps
-        # of p (public's normwise rule, docs/API.md known limits: 64 eps of the row's largest
+        # of p (public's normwise rule, docs/notes/limits.md: 64 eps of the row's largest
         # entry, here p_0 > p). |p - 1 / 7| is 2.3e-3 to 9.1e-3, and one float32 rounding of p
         # (up to 7.5e-9) alone exceeds 3e-7 of it.
         error = (gradient[:, 1].double() - (p - 1 / count)).abs()

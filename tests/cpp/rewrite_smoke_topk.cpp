@@ -627,6 +627,31 @@ void masked_entropy_rows(std::mt19937& rng) {
   }
 }
 
+// Neighboring active lanes, exact zero margin, ties at either end, nonfinite
+// positives and negatives, and stored gradients that alias the original scores.
+void short_multilabel_rows() {
+  const Case loss = {multilabel, 1, 0.0};
+  for (std::size_t n = 2; n <= 33; ++n) {
+    std::vector<uint8_t> mask(n);
+    for (std::size_t j = 0; j < n; ++j) mask[j] = j % 2 ? 0 : 255;
+    for (int pattern = 0; pattern < 7; ++pattern) {
+      std::vector<double> z(n, 0);
+      for (std::size_t j = 0; j < n; ++j) {
+        if (pattern == 1) z[j] = mask[j] ? 1.0 : 0.0;  // the kink, half-gradient
+        if (pattern == 2 && mask[j]) z[j] = -kInf;
+        if (pattern == 3 && !mask[j]) z[j] = -kInf;
+        if (pattern == 4) z[j] = -kInf;
+      }
+      if (pattern == 5) z.back() = kNaN;
+      if (pattern == 6) z.back() = kInf;
+      for (bool alias : {false, true}) {
+        run_row<float>(loss, z, 0, mask, 1, -0.75, alias, false);
+        run_row<double>(loss, z, 0, mask, 2, -0.75, alias, false);
+      }
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -700,6 +725,7 @@ int main() {
     }
   }
   masked_entropy_rows(rng);
+  short_multilabel_rows();
   std::printf("%s: %d of %d checks failed\n", failures ? "FAILED" : "passed", failures, checks);
   return failures ? 1 : 0;
 }

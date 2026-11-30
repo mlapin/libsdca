@@ -28,7 +28,7 @@
 //
 // Masked competitors (-inf) are removed. With r < k competitors left, alpha has loss 0 and a
 // zero gradient, and beta its loss on the r left, which is r / k times its loss at k = r and
-// gamma r / k (docs/API.md, masked classes). A masked label beside a competitor left gives
+// gamma r / k (docs/notes/masked-classes.md). A masked label beside a competitor left gives
 // +inf and the limit of the gradient (nonsmooth_row by the scores; smoothed, smooth_row at a
 // stand-in label below the cap). A row of -inf only, NaN or +inf scores, a label out of range
 // and k outside [1, n) make the row invalid. The hinges never ask for double work: their

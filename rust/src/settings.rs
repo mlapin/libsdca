@@ -7,7 +7,7 @@ use crate::names::Precision;
 /// sequential).
 ///
 /// The results do not depend on the count. A call adds threads only when its
-/// work would take at least 1 ms on one thread; see "Threads" in docs/API.md.
+/// work would take at least 1 ms on one thread; see docs/notes/threads.md.
 ///
 /// ```
 /// use std::num::NonZeroUsize;

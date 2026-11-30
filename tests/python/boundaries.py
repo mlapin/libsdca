@@ -36,7 +36,7 @@ Verdicts of a point (conformance/contract.py, properties.py): nan_loss (the loss
 bound (a value or gradient entry outside contract.py's bound against the mpmath reference of
 conformance/references.py), row_sum (properties.zero_sum_bound), error (the call raised; a
 NotImplementedError is recorded as unsupported, not as a failure). Each failure is matched
-against the documented limits of docs/API.md (LIMITS below); a failure that matches none is
+against the documented limits of docs/notes/limits.md (LIMITS below); a failure that matches none is
 NEW.
 """
 
@@ -1158,7 +1158,7 @@ def _row_sum(ctx: Context, g: np.ndarray, out: str) -> list[Failure]:
         flush=ctx.backend.framework == "jax",
         targets=targets,
         cuda=ctx.backend.cuda,
-        teacher=spec.kind in P.TEACHER,
+        family=spec.kind,
     )
     if total <= bound:
         return []
@@ -1219,13 +1219,11 @@ def _hinge_margins(ctx: Context, f: Failure) -> bool:
 def _float32_work(ctx: Context, f: Failure) -> bool:
     """float32 work: 64 float32 eps of the value and of the row's largest gradient entry;
     16-bit storage adds 100 eps of max(|loss|, 1) and one 16-bit unit plus 2000 eps of the
-    largest entry; row sums within the 64 eps."""
-    if ctx.work != "float32" or f.kind not in ("bound", "row_sum") or f.error is None:
+    largest entry. Row sums have their own limit (_row_sums)."""
+    if ctx.work != "float32" or f.kind != "bound" or f.error is None:
         return False
     eps = LIMITS["float32"].eps
     sixteen = ctx.dtype in ("float16", "bfloat16")
-    if f.kind == "row_sum":
-        return f.error <= BUDGET * eps * (f.scale or 0.0) + ctx.point.classes * P.eta(ctx.dtype)
     if f.entry == "value":
         x = abs(f.expected or 0.0)
         return f.error <= BUDGET * eps * x + (100 * eps * max(x, 1.0) if sixteen else 0.0)
@@ -1242,15 +1240,14 @@ def _float32_work(ctx: Context, f: Failure) -> bool:
 
 
 def _row_sums(ctx: Context, f: Failure) -> bool:
-    """Row sums: |sum g| <= c eps (||g||_1 + 2T) + n eta with the largest c the docs state:
-    11 for the CPU kernels in float64 work (4 in float32 work: distillation 1.8), 16 and 128
-    for the CUDA kernels in float32 and float64 work (2 eta per entry)."""
-    if f.kind != "row_sum" or f.error is None:
+    """Row sums: |sum g| <= c eps (||g||_1 + 2T) + n eta with the c the docs state for the
+    device and the gradient dtype (properties.row_sum_c; 2 eta per entry on CUDA). NaN fails."""
+    if f.kind != "row_sum" or f.error is None or not math.isfinite(f.error):
         return False
-    double = ctx.work == "float64"
-    c = (128.0 if double else 16.0) if ctx.backend.cuda else (11.0 if double else 4.0)
+    out = "float64" if ctx.dtype == "float64" else "float32"
+    c = P.row_sum_c(out, ctx.backend.cuda, ctx.spec.kind)
     eta = P.eta(ctx.dtype if ctx.backend.framework != "numpy" else ctx.work)
-    out_eps = LIMITS["float32" if ctx.dtype != "float64" else "float64"].eps
+    out_eps = LIMITS[out].eps
     absolute = ctx.point.classes * eta * (2 if ctx.backend.cuda else 1)
     return f.error <= c * max(out_eps, LIMITS[ctx.work].eps) * (f.scale or 0.0) + absolute
 
@@ -1358,7 +1355,7 @@ def _composed(ctx: Context, f: Failure) -> bool:
 @dataclasses.dataclass(frozen=True)
 class Limit:
     key: str
-    docs: str  # the docs/API.md Known limits entry
+    docs: str  # the docs/notes/limits.md entry
     applies: Callable[[Context, Failure], bool]
 
 
@@ -2044,7 +2041,7 @@ def _limits_seen(failing: Sequence[dict]) -> list[str]:
         "",
         "## Documented limits",
         "",
-        "| limit | docs/API.md, Known limits | series |",
+        "| limit | docs/notes/limits.md | series |",
         "| --- | --- | --- |",
     ]
     out += [f"| {k} | {DOCS[k]} | {seen.get(k, 0)} |" for k in DOCS]
